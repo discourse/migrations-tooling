@@ -15,5 +15,6 @@ Gem::Specification.new do |s|
   s.add_dependency "i18n"
   s.add_dependency "ostruct"
   s.add_dependency "pg"
+  s.add_dependency "rubyzip"
   s.add_dependency "zeitwerk"
 end
