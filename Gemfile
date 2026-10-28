@@ -7,6 +7,7 @@ gem "migrations-tooling", path: "gems/tooling"
 gem "migrations-converters", path: "gems/converters"
 gem "migrations-importer", path: "gems/importer"
 
+gem "discourse-disco-cli"
 gem "mini_progress"
 
 group :test do

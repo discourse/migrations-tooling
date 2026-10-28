@@ -20,12 +20,12 @@ PATH
       colored2
       concurrent-ruby
       digest-xxhash
+      discourse-disco-cli
       extralite-bundle (>= 3.1)
       i18n
       json
       lru_redux
       mini_progress
-      samovar
       zeitwerk
 
 PATH
@@ -78,6 +78,9 @@ GEM
       json
     diff-lcs (1.6.2)
     digest-xxhash (0.2.9)
+    discourse-disco-cli (0.3.0)
+      colored2 (>= 4.0)
+      samovar (>= 2.5)
     discourse-emojis (1.0.48)
     drb (2.2.3)
     extralite-bundle (3.1.4)
@@ -197,6 +200,7 @@ PLATFORMS
   x86_64-linux-musl
 
 DEPENDENCIES
+  discourse-disco-cli
   lefthook
   migrations-converters!
   migrations-core!
@@ -220,6 +224,7 @@ CHECKSUMS
   console (1.38.0) sha256=35b82f59130e95e9be6b832d9e539c8b3988fc192e4a8e9a86ab4922f44ad5de
   diff-lcs (1.6.2) sha256=9ae0d2cba7d4df3075fe8cd8602a8604993efc0dfa934cff568969efb1909962
   digest-xxhash (0.2.9) sha256=a989d8309c03c4136a4bea9981ec0a146a2750de7f3dfb7b5624a3038aa598d7
+  discourse-disco-cli (0.3.0) sha256=549bcdbadb72a825aba8c2166dfbc71a23f0495d1ee2dca578da04a42aad46fe
   discourse-emojis (1.0.48) sha256=43599e626c490eebfb30c0de75604070fdc97beb3edf7e2148b0030c07077708
   drb (2.2.3) sha256=0b00d6fdb50995fe4a45dea13663493c841112e4068656854646f418fda13373
   extralite-bundle (3.1.4) sha256=70537fb06a25c6e96cebeacf64c546336cc542cbaa9c9bfba203336923992ef3
