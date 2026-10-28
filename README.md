@@ -1,33 +1,46 @@
 # Migrations Tooling
 
-The `migrations/` directory is split into four path-referenced gems:
+A Discourse plugin with the v2 migration tools. It also works on its own, without a Discourse install.
 
-- `core/` — `Migrations::*`: CLI framework, UI, SQLite schemas, DB infrastructure,
-  IntermediateDB models, and the conversion framework (`Migrations::Conversion::*`).
+The code is split into four path gems in `gems/`:
+
+- `core/` — `Migrations::*`: SQLite schemas, DB infrastructure, IntermediateDB models, and the
+  conversion framework (`Migrations::Conversion::*`).
 - `tooling/` — `Migrations::Tooling::*`: the schema DSL, `disco schema` commands, benchmarks.
 - `converters/` — `Migrations::Converters::*`: public converter implementations + source adapters.
 - `importer/` — `Migrations::Importer::*`: the row importer and the uploads importer.
 
-All four are wired into the root `Gemfile` via `path:` in the optional `:migrations` group.
+The command framework comes from the `discourse-disco-cli` gem and the progress output from
+`mini_progress`.
 
 ## Command line interface
 
-The single binary is `migrations/bin/disco` (commands register dynamically via
-`Migrations::CLI::Registry`). Run it without arguments — or with `--help` — for the
-authoritative, always-current list of commands:
+`bin/disco` is the only launcher. Run it without arguments, or with `--help`, for the list of
+commands:
 
 ```bash
-migrations/bin/disco --help
+bin/disco --help
 ```
 
-Rails is booted lazily: only commands that declare `requires_rails!` (import, upload, schema)
-load the Discourse app.
+It runs in one of two modes, depending on where the plugin is:
+
+- **Inside Discourse** (`<discourse>/plugins/migrations-tooling`): it boots Rails with core's
+  Gemfile first, which also loads the plugin's gems. All commands work.
+- **Standalone** (anywhere else, or with `DISCO_STANDALONE=1`): it uses the plugin's Gemfile and
+  doesn't boot Rails. Commands that need Rails (`import`, `upload`, `schema`, `check`) and
+  converters that need Discourse's files (`convert discourse`) refuse to run.
+
+The commands are registered in `disco/register.rb`.
 
 ## Converters
 
-Public converters live in `converters/lib/migrations/converters/`. To run a private
-(closed-source) converter, put its code in a subdirectory of `private/converters/`
+Public converters live in `gems/converters/lib/migrations/converters/`. To run a private
+(closed-source) converter, put its code in a subdirectory of `private/converters/` in the plugin
 (or point `MIGRATIONS_PRIVATE_CONVERTERS_PATH` at it).
+
+A converter that reads files from a Discourse install declares `requires_discourse!`. The
+Discourse converter does, because its markdown engine builds its parser bundle from core's sources
+(it caches the bundle under `<discourse>/tmp/migrations/`).
 
 ### Source DB adapters and fork safety
 
@@ -95,9 +108,9 @@ Two things to get right:
 
 ## Schema DSL
 
-The schema DSL lives in `migrations/tooling/lib/migrations/tooling/schema/dsl/`. Config sources
-are in `migrations/tooling/config/schema/`. Generated artifacts (SQL, models, enums) are written
-into `migrations/core/`.
+The schema DSL lives in `gems/tooling/lib/migrations/tooling/schema/dsl/`. Config sources
+are in `gems/tooling/config/schema/`. Generated artifacts (SQL, models, enums) are written
+into `gems/core/`. See [docs/schema-configuration.md](docs/schema-configuration.md).
 
 Key files:
 - `table_builder.rb` - DSL for defining table configs
@@ -112,77 +125,37 @@ Key files:
 ### Installing gems
 
 ```bash
-bundle config set --local with migrations
 bundle install
 ```
 
-### Updating gems
-
-```bash
-bundle update --group migrations
-```
-
-### Standalone install (e.g. a converter container)
-
-A checkout of `Gemfile`, `Gemfile.lock` and `migrations/` is enough to run the converter
-without the rest of the application. `BUNDLE_ONLY` restricts the install to the
-migrations group and its dependencies, pinned by the root lockfile:
-
-```bash
-BUNDLE_WITH=migrations BUNDLE_ONLY=migrations bundle install
-BUNDLE_WITH=migrations BUNDLE_ONLY=migrations migrations/bin/disco convert ...
-```
-
-`disco` picks up `BUNDLE_ONLY` at boot. Commands that need a booted Rails environment
-(`disco check`, `disco import`) don't work in such an install.
-
-The markdown engine additionally needs parts of the frontend to build its parser bundle
-(a warm cache under `tmp/migrations/` needs neither node nor pnpm, so the build can also
-happen once at image build time). A sparse checkout covers that and stays updatable with
-a plain `git pull`, which only downloads blobs inside the sparse cone:
-
-```bash
-git clone --filter=blob:none --no-checkout https://github.com/discourse/discourse.git
-cd discourse
-git sparse-checkout set migrations lib config app/assets/stylesheets patches
-git checkout main
-# pnpm needs every workspace package from pnpm-workspace.yaml (an explicit list, not globs)
-git sparse-checkout add $(ruby -ryaml -e 'puts YAML.load_file("pnpm-workspace.yaml")["packages"]')
-
-BUNDLE_WITH=migrations BUNDLE_ONLY=migrations bundle install
-pnpm install --frozen-lockfile
-```
-
-`lib`, `config` and `app/assets/stylesheets` are inputs of the parser bundle build. When
-a new workspace package appears upstream, `pnpm install` fails naming the missing
-directory; add it with `git sparse-checkout add`.
+Inside Discourse, the plugin's `Gemfile` and `Gemfile.lock` are installed when Discourse boots
+(`# gemfile: true` in `plugin.rb`). After changing the Gemfile, run `bundle lock --add-checksums`
+and commit the lock.
 
 ### Running tests
 
-All specs resolve gems through the root `Gemfile` and its lockfile — the same versions as
-`disco` and CI. There are no per-gem Gemfiles. Run a suite from the gem directory through
-the wrapper (it fills in `BUNDLE_GEMFILE` and `BUNDLE_WITH` for fresh checkouts):
+`bin/rspec` runs a gem's specs with the plugin's Gemfile. Run it from the gem directory:
 
 ```bash
-cd migrations/core       && ../bin/rspec
-cd migrations/tooling    && ../bin/rspec
-cd migrations/converters && ../bin/rspec
-cd migrations/importer   && ../bin/rspec
+cd gems/core       && ../../bin/rspec
+cd gems/tooling    && ../../bin/rspec
+cd gems/converters && ../../bin/rspec
+cd gems/importer   && ../../bin/rspec
 ```
 
-Plain `bundle exec rspec` from a gem directory works too once the migrations group is
-installed. Specs that need a booted Rails environment are tagged `:rails`; they are
-excluded by default and need `MIGRATIONS_RAILS=1`:
+Specs tagged `:discourse` read files from a Discourse install and run only when the plugin is
+inside one. Specs tagged `:rails` also need a booted Rails environment; they run inside Discourse
+with `MIGRATIONS_RAILS=1`:
 
 ```bash
-cd migrations/<gem> && MIGRATIONS_RAILS=1 ../bin/rspec --tag rails
+cd gems/<gem> && MIGRATIONS_RAILS=1 ../../bin/rspec --tag rails
 ```
 
 ### Linting
 
 ```bash
-bin/lint path/to/file
-bin/lint --fix path/to/file
+bin/lint
 ```
 
-Uses both rubocop and syntax_tree. Always lint changed files.
+Runs RuboCop with autocorrect and formats with Syntax Tree. `bundle exec rubocop` and
+`bundle exec stree check Gemfile '**/*.rb' '**/*.rake'` check without changing files.
