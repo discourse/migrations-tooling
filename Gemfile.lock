@@ -24,8 +24,8 @@ PATH
       i18n
       json
       lru_redux
+      mini_progress
       samovar
-      unicode-display_width
       zeitwerk
 
 PATH
@@ -101,6 +101,10 @@ GEM
     logger (1.7.0)
     lru_redux (1.1.0)
     markbridge (0.5.1)
+    mini_progress (0.1.0)
+      activesupport (>= 7.1)
+      i18n (>= 1.8)
+      unicode-display_width (>= 3.0)
     mini_racer (0.22.2)
       libv8-node (~> 24.12.0.1)
     minitest (6.1.0)
@@ -198,6 +202,7 @@ DEPENDENCIES
   migrations-core!
   migrations-importer!
   migrations-tooling!
+  mini_progress
   rspec
   rubocop-discourse-base
   rubocop-rspec
@@ -240,6 +245,7 @@ CHECKSUMS
   migrations-core (0.0.1)
   migrations-importer (0.0.1)
   migrations-tooling (0.0.1)
+  mini_progress (0.1.0) sha256=cf8df51096085169e87a552da2ebd4f3cc867e39f3fbd29ef17ba925b2fc71a4
   mini_racer (0.22.2) sha256=6a5b0d1e8bfe296ce9005d7d2bdbed1709a79d071a04bcd0e6699d899bf23cca
   minitest (6.1.0) sha256=ff373595aa8888631e8a5463986a76b3845346ae6d7fa46e139c1633d418076e
   ostruct (0.6.3) sha256=95a2ed4a4bd1d190784e666b47b2d3f078e4a9efda2fccf18f84ddc6538ed912

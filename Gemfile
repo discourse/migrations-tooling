@@ -7,6 +7,8 @@ gem "migrations-tooling", path: "gems/tooling"
 gem "migrations-converters", path: "gems/converters"
 gem "migrations-importer", path: "gems/importer"
 
+gem "mini_progress"
+
 group :test do
   gem "rspec"
 end
