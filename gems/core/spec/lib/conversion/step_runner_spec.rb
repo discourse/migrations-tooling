@@ -143,7 +143,7 @@ RSpec.describe Migrations::Conversion::StepRunner do
                   "INSERT INTO events (kind) VALUES (?)",
                   "read",
                 )
-                y.yield({ id:, body: "ok" })
+                y << { id:, body: "ok" }
               end
             end
           end
