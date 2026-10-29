@@ -26,6 +26,7 @@ PATH
       json
       lru_redux
       mini_progress
+      pg
       zeitwerk
 
 PATH

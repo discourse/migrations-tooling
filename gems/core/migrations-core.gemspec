@@ -19,5 +19,6 @@ Gem::Specification.new do |s|
   s.add_dependency "json"
   s.add_dependency "lru_redux"
   s.add_dependency "mini_progress"
+  s.add_dependency "pg"
   s.add_dependency "zeitwerk"
 end

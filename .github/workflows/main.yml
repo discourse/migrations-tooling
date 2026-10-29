@@ -143,6 +143,17 @@ jobs:
             (cd "$PLUGIN_DIR/gems/$gem" && ../../bin/rspec --tag discourse)
           done
 
+      # The specs tagged :postgres use their own temporary objects in the
+      # postgres database of the job's server.
+      - name: Specs that need PostgreSQL (:postgres)
+        env:
+          MIGRATIONS_POSTGRES_DB: postgres
+        run: |
+          for gem in core importer; do
+            echo "== migrations-$gem =="
+            (cd "$PLUGIN_DIR/gems/$gem" && ../../bin/rspec --tag postgres)
+          done
+
       - name: Specs that boot Rails (:rails)
         env:
           MIGRATIONS_RAILS: "1"
