@@ -25,6 +25,17 @@ RSpec.describe Migrations::Database::ManagedConnection do
     expect(lifecycle.connection_count).to eq(baseline)
   end
 
+  it "raises the open error when cleaning up the failed open also fails" do
+    allow(lifecycle).to receive(:register).and_wrap_original do |original, connection|
+      @connection = connection
+      original.call(connection)
+    end
+    driver.configure_error = RuntimeError.new("configuration failed")
+    driver.close_error = RuntimeError.new("close failed")
+    expect { described_class.open(driver) }.to raise_error("configuration failed")
+    expect { manager.fork {} }.to raise_error(lifecycle::UnsafeForkError, /close failed/)
+  end
+
   it "prohibits forks when the driver has no policy" do
     driver.singleton_class.undef_method(:fork_policy)
     @connection = described_class.open(driver)

@@ -48,9 +48,15 @@ module Migrations
         Lifecycle.register(self)
         begin
           open!
-        rescue Exception
-          close!
-          raise
+        rescue Exception => error
+          begin
+            close!
+          rescue Exception => close_error
+            # The handle may still be open, so it stays registered and keeps
+            # blocking unsafe forks.
+            fail!(close_error)
+          end
+          raise error
         end
       end
       private_class_method :new
@@ -87,7 +93,7 @@ module Migrations
       # @raise [Lifecycle::UnsafeForkError] if the connection cannot be forked
       def check_before_fork!
         unless @state == :open
-          raise Lifecycle::UnsafeForkError, "#{@driver.class} connection is #{@state}"
+          raise Lifecycle::UnsafeForkError, "#{@driver.class} #{state_description}"
         end
 
         if @operation_depth > 0 && @operation_owner == current_owner
@@ -110,8 +116,8 @@ module Migrations
           @driver.close(@connection)
           @connection = nil
           @state = :suspended
-        rescue Exception
-          @state = :failed
+        rescue Exception => error
+          fail!(error)
           raise
         end
       end
@@ -122,10 +128,13 @@ module Migrations
 
         begin
           open!
-        rescue Exception
-          @driver.close(@connection) if @connection
-          @connection = nil
-          @state = :failed
+        rescue Exception => error
+          begin
+            @driver.close(@connection) if @connection
+            @connection = nil
+          ensure
+            fail!(error)
+          end
           raise
         end
       end
@@ -149,7 +158,7 @@ module Migrations
       def start_operation(owner)
         @mutex.synchronize do
           check_owner!
-          raise UnavailableError, "Database connection is #{@state}" unless @state == :open
+          raise UnavailableError, "Database #{state_description}" unless @state == :open
 
           if !@shared && @operation_depth > 0 && @operation_owner != owner
             raise BusyError, "Database connection already has an active operation"
@@ -170,6 +179,17 @@ module Migrations
 
       def reopen_after_fork?
         @policy == :reopen
+      end
+
+      def fail!(error)
+        @state = :failed
+        @failure = error
+      end
+
+      def state_description
+        description = "connection is #{@state}"
+        description += " (#{@failure.class}: #{@failure.message})" if @state == :failed
+        description
       end
 
       def current_owner
