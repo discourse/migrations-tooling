@@ -44,13 +44,10 @@ module Migrations
       end
 
       def close
-        if closed?
-          @connection.close
-          @path = nil
-          return
-        end
+        # A reopenable connection looks closed while a fork is running, so check
+        # inside the lock, after the fork has reopened it.
         Lifecycle.synchronize do
-          commit_transaction
+          commit_transaction unless closed?
           @connection.close
           @path = nil
         end

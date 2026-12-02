@@ -337,6 +337,32 @@ RSpec.describe Migrations::Database::Connection do
       end
     end
 
+    it "commits on close while another thread's fork has the connection closed" do
+      create_connection(reopenable: true) do |connection|
+        allow(connection).to receive(:commit_transaction).and_call_original
+        entered, release = Queue.new, Queue.new
+        forker =
+          Thread.new do
+            Migrations::ForkManager.with_batched_forks do
+              entered << true
+              release.pop
+            end
+          end
+        entered.pop
+        closer = Thread.new { connection.close }
+        wait_until_stopped(closer)
+        release << true
+        forker.value
+        closer.value
+        expect(connection).to have_received(:commit_transaction)
+        expect(connection).to be_closed
+      ensure
+        release << true
+        forker&.join
+        closer&.join
+      end
+    end
+
     it "waits for an active SQLite query before closing for a fork" do
       create_connection(reopenable: true) do |connection|
         entered, release = Queue.new, Queue.new
