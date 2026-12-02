@@ -34,9 +34,18 @@ module Migrations
 
         def detach(connection)
           return if connection.finished?
+
+          begin
+            socket = connection.socket_io
+          rescue PG::ConnectionBad
+            # libpq already dropped the socket of a broken session, so there is
+            # nothing left that could reach the parent's session.
+            return
+          end
+
           # PQfinish writes Terminate. Redirect the socket first so it cannot close
           # the parent's session.
-          connection.socket_io.reopen(IO::NULL)
+          socket.reopen(IO::NULL)
         end
       end
     end

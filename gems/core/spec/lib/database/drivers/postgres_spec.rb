@@ -144,6 +144,18 @@ RSpec.describe Migrations::Database::Drivers::Postgres, :postgres do
     connection&.close
   end
 
+  it "lets workers start while the parent holds a broken session" do
+    connection = Migrations::Database::ManagedConnection.open(driver)
+    backend_pid = connection.with(&:backend_pid)
+    PG::Connection.open(settings) do |other|
+      other.exec_params("SELECT pg_terminate_backend($1)", [backend_pid])
+    end
+    expect { read_value.call(connection) }.to raise_error(PG::ConnectionBad)
+    expect(in_migration_worker { :worker }).to eq(:worker)
+  ensure
+    connection&.close
+  end
+
   it "fails the worker immediately if socket redirection fails" do
     connection = Migrations::Database::ManagedConnection.open(driver)
     socket = connection.with(&:socket_io)
