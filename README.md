@@ -159,3 +159,7 @@ bin/lint
 
 Runs RuboCop with autocorrect and formats with Syntax Tree. `bundle exec rubocop` and
 `bundle exec stree check Gemfile '**/*.rb' '**/*.rake'` check without changing files.
+
+## Tracking work
+
+Todos are GitHub issues in this repo. [docs/tracking-work.md](docs/tracking-work.md) explains the labels, milestones and parent issues.

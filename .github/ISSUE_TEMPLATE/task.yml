@@ -1,0 +1,21 @@
+name: Task
+description: Cleanup, CI, docs or other work that isn't a new feature
+type: Task
+body:
+  - type: textarea
+    id: why
+    attributes:
+      label: Why
+      description: Why this matters, in one to three sentences.
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What
+      description: What's included. A short list is fine.
+  - type: textarea
+    id: where
+    attributes:
+      label: Where to look
+      description: Files, classes or PRs that help whoever picks this up.

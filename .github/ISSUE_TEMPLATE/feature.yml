@@ -1,0 +1,26 @@
+name: Feature
+description: Something new, like an importer step, a converter or a command
+type: Feature
+body:
+  - type: textarea
+    id: why
+    attributes:
+      label: Why
+      description: Why this matters, in one to three sentences.
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What
+      description: What's included. A short list is fine.
+  - type: textarea
+    id: decisions
+    attributes:
+      label: Decisions
+      description: What's decided already and what's still open. Add the needs-decision label if something is open.
+  - type: textarea
+    id: where
+    attributes:
+      label: Where to look
+      description: Files, classes or PRs that help whoever picks this up.

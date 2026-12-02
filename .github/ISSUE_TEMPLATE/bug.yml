@@ -1,0 +1,25 @@
+name: Bug
+description: Something behaves wrong
+type: Bug
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you ran and what went wrong. Paste errors as text.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What I expected
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: Commands, converter, source system and versions. Don't paste customer data.
+  - type: textarea
+    id: where
+    attributes:
+      label: Where to look
+      description: Files or classes you suspect, if you know.
