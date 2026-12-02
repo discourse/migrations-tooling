@@ -33,6 +33,9 @@ module Migrations
         set.bulk_add(result.rows)
 
         set
+      ensure
+        # The stream holds the connection until it is read to the end or closed.
+        result&.rows&.close
       end
 
       def load_mapping(sql)

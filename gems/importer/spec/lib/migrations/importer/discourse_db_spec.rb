@@ -65,6 +65,15 @@ RSpec.describe Migrations::Importer::DiscourseDB, :postgres do
     ).to eq({ 1 => [2, 3], 2 => [3, 4] })
   end
 
+  it "releases the connection when a set cannot be built from the query" do
+    shared = Migrations::Importer::SharedData.new(database)
+    expect { shared.load_set("SELECT 1, 2, 3, 4, 5") }.to raise_error(
+      ArgumentError,
+      /Unsupported nesting depth/,
+    )
+    expect(database.query_array("SELECT 42")).to eq([42])
+  end
+
   it "protects the importer's parent session across a worker fork" do
     backend_pid = database.query_array("SELECT pg_backend_pid()").first
     expect(
