@@ -38,7 +38,8 @@ module Migrations
       def load_mapping(sql)
         result = {}
         @discourse_db
-          .query_array(sql)
+          .query_result(sql)
+          .rows
           .each { |key, *values| result[key] = values.size > 1 ? values : values.first }
         result
       end
