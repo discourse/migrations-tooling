@@ -592,6 +592,65 @@ RSpec.describe Migrations::Conversion::StepScheduler, :integration do
     remove_test_const("TempIntegrationSteps")
   end
 
+  it "closes the worker pipes when starting the workers fails" do
+    Object.const_set(
+      "TempIntegrationSteps",
+      Module.new do
+        const_set(
+          "Users",
+          Class.new(Migrations::Conversion::Step) do
+            source do
+              def items
+                Array.new(10) { |index| { id: index } }
+              end
+            end
+
+            processor do
+              def process(item)
+                Migrations::Database::IntermediateDB.insert(
+                  "INSERT INTO users (id) VALUES (?)",
+                  item[:id],
+                )
+              end
+            end
+          end,
+        )
+      end,
+    )
+
+    step_classes = [TempIntegrationSteps::Users]
+    reporter = MiniProgress::Factory.build(titles: step_classes.map(&:title))
+    open_pipes = -> do
+      Dir["/proc/self/fd/*"].count do |fd|
+        begin
+          File.readlink(fd).start_with?("pipe:")
+        rescue StandardError
+          false
+        end
+      end
+    end
+    pipes_before = open_pipes.call
+    allow(Migrations::ForkManager).to receive(:fork).and_raise(Errno::EAGAIN)
+
+    expect do
+      Timeout.timeout(30) do
+        Migrations::Conversion::StepScheduler.new(
+          step_classes:,
+          budget: 2,
+          reporter:,
+          step_factory: ->(step_class) { step_class.new },
+          shard_manager: @shard_manager,
+          writer: @writer,
+        ).run
+      end
+    end.to raise_error(Migrations::Conversion::ConvertError)
+
+    expect(open_pipes.call).to eq(pipes_before)
+  ensure
+    reporter&.close
+    remove_test_const("TempIntegrationSteps")
+  end
+
   # Runs `TempIntegrationSteps::Keyed`, whose processor writes each item into the
   # `keyed` table. `keyed` has no `INSERT OR IGNORE` model, so its shard merges
   # with a plain, raising `INSERT`.
