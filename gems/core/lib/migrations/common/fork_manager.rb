@@ -9,10 +9,6 @@ module Migrations
     @mutex = Mutex.new
 
     class << self
-      def without_forks(&block)
-        Database::Lifecycle.synchronize(&block)
-      end
-
       def with_batched_forks
         return yield if Thread.current[BATCHED_FORKS_KEY]
 

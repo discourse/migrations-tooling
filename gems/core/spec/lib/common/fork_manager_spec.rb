@@ -41,7 +41,7 @@ RSpec.describe Migrations::ForkManager do
         Timeout.timeout(5) do
           Thread
             .new do
-              described_class.without_forks { :resource }
+              Migrations::Database::Lifecycle.synchronize { :resource }
               _, status = Process.waitpid2(described_class.fork { Process.exit!(0) })
               status.success?
             end
@@ -83,6 +83,6 @@ RSpec.describe Migrations::ForkManager do
       end
     end.to raise_error(Errno::EAGAIN)
     expect { Process.waitpid(first_pid) }.to raise_error(Errno::ECHILD)
-    expect(described_class.without_forks { :released }).to eq(:released)
+    expect(Migrations::Database::Lifecycle.synchronize { :released }).to eq(:released)
   end
 end
