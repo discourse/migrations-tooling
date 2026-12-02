@@ -110,56 +110,14 @@ module Migrations
         query_result(sql, *params).rows.to_a
       end
 
+      # The rows hold the connection until they are read to the end or closed.
       def query_result(sql, *params)
-        @connection.send_query_params(sql, params)
-        @connection.set_single_row_mode
-
-        first_result = @connection.get_result
-        return QueryResult.new(rows: [], column_count: 0) unless first_result
-
-        column_count = first_result.nfields
-        single_column = column_count == 1
-
-        rows = RowStream.new(@connection, first_result, single_column)
-        QueryResult.new(rows:, column_count:)
+        rows = Database::PostgresStream.new(@connection, sql, params, arrays: true)
+        QueryResult.new(rows:, column_count: rows.column_count)
       end
 
       def close
         @connection.finish
-      end
-
-      # Streams rows in single-row mode. Safe to abandon: when iteration
-      # stops early, the remaining server results are drained so the next
-      # query on the connection still works. Not a fiber-backed Enumerator
-      # on purpose — under external iteration (.next) its ensure would only
-      # run at GC time, when it could consume another query's results.
-      class RowStream
-        include Enumerable
-
-        def initialize(connection, first_result, single_column)
-          @connection = connection
-          @first_result = first_result
-          @single_column = single_column
-        end
-
-        def each(&block)
-          return to_enum(:each) unless block_given?
-          raise "the result stream can only be consumed once" if @consumed
-          @consumed = true
-
-          begin
-            result = @first_result
-            while result
-              result.stream_each_row { |row| block.call(@single_column ? row[0] : row) }
-              result.clear
-              result = @connection.get_result
-            end
-          ensure
-            while (pending = @connection.get_result)
-              pending.clear
-            end
-          end
-        end
       end
 
       private

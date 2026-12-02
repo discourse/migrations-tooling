@@ -27,7 +27,7 @@ RSpec.describe Migrations::Importer::DiscourseDB, :rails do
     rows = db.query_result("SELECT 1").rows
     rows.to_a
 
-    expect { rows.to_a }.to raise_error(RuntimeError, /consumed once/)
+    expect { rows.to_a }.to raise_error(Migrations::Database::PostgresStream::ConsumedError)
   end
 
   it "does not drain a newer query when a consumed stream is read again" do
@@ -35,7 +35,9 @@ RSpec.describe Migrations::Importer::DiscourseDB, :rails do
     consumed_rows.to_a
     newer_rows = db.query_result("SELECT generate_series(2, 3)").rows
 
-    expect { consumed_rows.to_a }.to raise_error(RuntimeError, /consumed once/)
+    expect { consumed_rows.to_a }.to raise_error(
+      Migrations::Database::PostgresStream::ConsumedError,
+    )
     expect(newer_rows.to_a).to eq([2, 3])
   end
 
