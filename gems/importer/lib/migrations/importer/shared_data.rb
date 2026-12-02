@@ -27,11 +27,16 @@ module Migrations
 
       def load_set(sql)
         result = @discourse_db.query_result(sql)
-        depth = result.column_count - 1
 
-        set = SetStore.create(depth)
+        begin
+          set = SetStore.create(result.column_count - 1)
+        rescue StandardError
+          # No row was read yet, so the rows still hold the connection.
+          result.rows.close
+          raise
+        end
+
         set.bulk_add(result.rows)
-
         set
       end
 

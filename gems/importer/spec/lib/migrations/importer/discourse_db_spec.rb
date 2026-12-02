@@ -41,6 +41,16 @@ RSpec.describe Migrations::Importer::DiscourseDB, :rails do
     expect(newer_rows.to_a).to eq([2, 3])
   end
 
+  it "releases the connection when a set cannot be built from the query" do
+    shared = Migrations::Importer::SharedData.new(db)
+
+    expect { shared.load_set("SELECT 1, 2, 3, 4, 5") }.to raise_error(
+      ArgumentError,
+      /Unsupported nesting depth/,
+    )
+    expect(db.query_array("SELECT 42")).to eq([42])
+  end
+
   it "stores NOW() timestamps in UTC" do
     db.query_array("CREATE TEMP TABLE _db_spec_now (id int NOT NULL, created_at timestamp)")
     db.copy_data("_db_spec_now", %i[id created_at], [{ id: 1, created_at: "NOW()" }]) { |_i, _s| }
