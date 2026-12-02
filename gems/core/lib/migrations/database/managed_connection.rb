@@ -35,6 +35,7 @@ module Migrations
       def initialize(driver)
         @driver = driver
         @policy = driver.respond_to?(:fork_policy) ? driver.fork_policy : :forbid_fork
+        @shared = driver.respond_to?(:shared_operations?) && driver.shared_operations?
         unless %i[forbid_fork detach reopen].include?(@policy)
           raise ArgumentError, "Unknown fork policy: #{@policy.inspect}"
         end
@@ -56,7 +57,8 @@ module Migrations
 
       # @yieldparam connection [Object] the driver's database connection
       # @return the block's result
-      # @raise [BusyError] if another thread, fiber or stream is using the connection
+      # @raise [BusyError] if another thread, fiber or stream is using a connection
+      #   that cannot share operations
       # @raise [UnavailableError] if the connection is not open
       # @raise [Lifecycle::UnsafeForkError] with `:reopen`, when called inside
       #   a fork batch on the forking thread
@@ -141,14 +143,15 @@ module Migrations
       #   the same owner may nest operations
       # @return [Object] the driver's database connection
       # @raise [UnavailableError] if the connection is not open
-      # @raise [BusyError] if a different owner has an operation running
+      # @raise [BusyError] if a different owner has an operation running and the
+      #   connection cannot share operations
       # @raise [DiscardedError] in a worker that inherited the connection
       def start_operation(owner)
         @mutex.synchronize do
           check_owner!
           raise UnavailableError, "Database connection is #{@state}" unless @state == :open
 
-          if @operation_depth > 0 && @operation_owner != owner
+          if !@shared && @operation_depth > 0 && @operation_owner != owner
             raise BusyError, "Database connection already has an active operation"
           end
 

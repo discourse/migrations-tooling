@@ -247,6 +247,41 @@ RSpec.describe Migrations::Database::Connection do
     end
   end
 
+  context "when threads share a connection" do
+    [false, true].each do |reopenable|
+      it "writes from one thread while another thread reads (reopenable: #{reopenable})" do
+        create_connection(reopenable:) do |connection|
+          connection.execute("CREATE TABLE items (id INTEGER PRIMARY KEY)")
+          connection.execute("CREATE TABLE results (id INTEGER)")
+          connection.execute("INSERT INTO items (id) VALUES (1), (2), (3)")
+
+          queue = SizedQueue.new(1)
+          reader =
+            Thread.new do
+              connection.query("SELECT id FROM items ORDER BY id") { |row| queue << row[:id] }
+            ensure
+              queue.close
+            end
+          writer =
+            Thread.new do
+              while (id = queue.pop)
+                connection.insert("INSERT INTO results (id) VALUES (?)", [id])
+                connection.execute("DELETE FROM items WHERE id = ?", id)
+              end
+            ensure
+              queue.close
+            end
+
+          writer.value
+          reader.value
+          connection.commit_transaction
+          expect(connection.query_splat("SELECT id FROM results ORDER BY id")).to eq([1, 2, 3])
+          expect(connection.count("SELECT COUNT(*) FROM items")).to eq(0)
+        end
+      end
+    end
+  end
+
   context "when workers fork" do
     it "prohibits forks by default" do
       create_connection do |connection|
