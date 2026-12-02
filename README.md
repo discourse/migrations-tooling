@@ -91,9 +91,11 @@ end
 
 The framework does the rest. Before forking, it asks the adapter for the chunk
 boundaries — evenly sized chunks over a numeric key, or a sorted-key scan for a
-text/UUID/composite key. It then forks one worker per chunk; each worker reads
-its `[lower, upper)` slice (that's what `partition_slice` expands to), writes its
-own SQLite shard, and the shards are merged back into the run database.
+text/UUID/composite key. It then forks no more workers than the step may use, and
+there are usually more chunks than workers. Each worker keeps claiming chunks from
+a shared queue and reads each chunk's `[lower, upper)` slice (that's what
+`partition_slice` expands to) into its own SQLite shard. The shards are merged back
+into the run database.
 
 Two things to get right:
 
