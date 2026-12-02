@@ -19,10 +19,12 @@ module Migrations
       # Opening cannot overlap with a fork. The connection may exist before the
       # constructor returns it to Ruby.
       # @param driver [Object] opens and configures the database connection
+      # @param discarded_message [String, nil] what a worker that uses the
+      #   inherited connection should do instead
       # @yieldparam connection [ManagedConnection] closed when the block returns
       # @return [ManagedConnection] the open connection, or the block's result
-      def self.open(driver)
-        connection = Lifecycle.synchronize { new(driver) }
+      def self.open(driver, discarded_message: nil)
+        connection = Lifecycle.synchronize { new(driver, discarded_message:) }
         return connection unless block_given?
 
         begin
@@ -32,8 +34,9 @@ module Migrations
         end
       end
 
-      def initialize(driver)
+      def initialize(driver, discarded_message: nil)
         @driver = driver
+        @discarded_message = discarded_message
         @policy = driver.respond_to?(:fork_policy) ? driver.fork_policy : :forbid_fork
         @shared = driver.respond_to?(:shared_operations?) && driver.shared_operations?
         unless %i[forbid_fork detach reopen].include?(@policy)
@@ -229,7 +232,8 @@ module Migrations
       def check_owner!
         if @pid != Process.pid || @state == :discarded
           raise DiscardedError,
-                "Database connection belongs to another process; open a new connection in the worker"
+                @discarded_message ||
+                  "Database connection belongs to another process; open a new connection in the worker"
         end
       end
     end

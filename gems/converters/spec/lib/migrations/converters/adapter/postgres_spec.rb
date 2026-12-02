@@ -239,8 +239,8 @@ RSpec.describe Migrations::Converters::Adapter::Postgres do
             Migrations::ForkManager.fork do
               adapter.exec("SELECT 1")
               exit!(1)
-            rescue described_class::DiscardedError
-              exit!(0)
+            rescue described_class::DiscardedError => error
+              exit!(error.message.include?("Only sources may query the source DB") ? 0 : 2)
             end
 
           _, status = Process.waitpid2(pid)

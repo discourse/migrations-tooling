@@ -12,7 +12,13 @@ module Migrations
 
         def initialize(settings)
           @connection =
-            Database::ManagedConnection.open(Database::Drivers::Postgres.new(settings, quiet: true))
+            Database::ManagedConnection.open(
+              Database::Drivers::Postgres.new(settings, quiet: true),
+              discarded_message:
+                "The source DB connection was discarded in this worker process. " \
+                  "Only sources may query the source DB; processors must work " \
+                  "with the items they receive.",
+            )
         end
 
         def exec(sql)
