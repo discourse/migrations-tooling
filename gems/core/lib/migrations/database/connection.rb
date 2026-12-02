@@ -23,7 +23,8 @@ module Migrations
         path:,
         journal_mode: "wal",
         transaction_batch_size: TRANSACTION_BATCH_SIZE,
-        reopenable: false
+        reopenable: false,
+        read_only: false
       )
         extend ReopenableInserts if reopenable
         @path = File.expand_path(path, Migrations.root_path)
@@ -36,6 +37,7 @@ module Migrations
               path: @path,
               journal_mode:,
               reopenable:,
+              read_only:,
               statement_cache: @statement_cache,
             ),
           )

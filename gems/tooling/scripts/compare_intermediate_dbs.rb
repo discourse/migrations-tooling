@@ -37,8 +37,16 @@ end
 seq_path, conc_path = ARGV
 abort "usage: compare_intermediate_dbs.rb SEQUENTIAL_DB CONCURRENT_DB" unless seq_path && conc_path
 
-seq = Migrations::Database::Connection.open_database(path: seq_path)
-conc = Migrations::Database::Connection.open_database(path: conc_path)
+# Relative paths are relative to the current directory, and a missing file is an
+# error: comparing two new empty databases would report them as identical.
+def open_read_only(path)
+  path = File.expand_path(path)
+  abort "Database not found: #{path}" unless File.file?(path)
+  Migrations::Database::Connection.open_database(path:, read_only: true)
+end
+
+seq = open_read_only(seq_path)
+conc = open_read_only(conc_path)
 
 seq_tables = tables(seq)
 conc_tables = tables(conc)

@@ -16,6 +16,24 @@ RSpec.describe Migrations::Database::Drivers::Sqlite do
 
   it_behaves_like "a managed database driver"
 
+  it "opens an existing file read-only without creating or changing anything" do
+    missing = File.join(File.dirname(@path), "missing", "driver.db")
+    expect { Migrations::Database::Connection.new(path: missing, read_only: true) }.to raise_error(
+      Extralite::Error,
+    )
+    expect(File.exist?(File.dirname(missing))).to be(false)
+
+    writer = Migrations::Database::Connection.new(path: @path, journal_mode: "delete")
+    writer.execute("CREATE TABLE records (id INTEGER)")
+    writer.close
+
+    reader = Migrations::Database::Connection.new(path: @path, read_only: true)
+    expect(reader.query_value("PRAGMA journal_mode")).to eq("delete")
+    expect { reader.execute("INSERT INTO records VALUES (1)") }.to raise_error(Extralite::Error)
+    reader.close
+    expect(Dir.children(File.dirname(@path))).to eq(["driver.db"])
+  end
+
   it "closes the native handle before the split and preserves writes from fresh worker connections" do
     connection = Migrations::Database::ManagedConnection.open(driver)
     native =
