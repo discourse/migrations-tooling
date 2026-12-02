@@ -94,6 +94,26 @@ RSpec.describe Migrations::Database::Drivers::Postgres, :postgres do
     connection&.close
   end
 
+  it "cancels the query instead of reading the remaining rows when a stream stops early" do
+    connection = Migrations::Database::ManagedConnection.open(driver)
+    stream_class = Migrations::Database::PostgresStream
+    endless = "SELECT generate_series(1, 1000000000)"
+    Timeout.timeout(10) do
+      stream = stream_class.new(connection, endless, [], arrays: true)
+      stream.each { break }
+      stream = stream_class.new(connection, endless, [], arrays: true)
+      stream.next
+      stream.close
+      stream = stream_class.new(connection, endless, [], arrays: true)
+      expect { stream.each { raise "consumer failed" } }.to raise_error("consumer failed")
+      stream = stream_class.new(connection, endless, [], arrays: true)
+      stream.close
+    end
+    expect(read_value.call(connection)).to eq(42)
+  ensure
+    connection&.close
+  end
+
   it "refuses a second pass without touching a newer query" do
     connection = Migrations::Database::ManagedConnection.open(driver)
     stream_class = Migrations::Database::PostgresStream

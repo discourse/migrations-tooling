@@ -96,7 +96,12 @@ module Migrations
       end
 
       def drain
-        @result&.clear
+        if @result
+          # Stopped early. Reading the remaining rows can take as long as the
+          # whole query, so ask the server to stop sending them.
+          @postgres_connection.cancel
+          @result.clear
+        end
         while (pending = @postgres_connection.get_result)
           pending.clear
         end
