@@ -70,8 +70,9 @@ the same connection raises `BusyError` in the meantime. A stream can only be con
 once. When you consume it with `next` and stop early, call `close`.
 
 A new driver implements `open`, `configure` and `close`, plus `detach` or
-`validate_fork!` depending on its fork policy, and must pass the shared
-`a managed database driver` examples. Fork specs have to reap the child and check its exit
+`check_before_fork!` depending on its fork policy. It returns true from
+`shared_operations?` when several threads can use one handle at the same time, like
+SQLite. It must pass the shared `a managed database driver` examples. Fork specs have to reap the child and check its exit
 status, because a failing expectation in a child doesn't fail the parent's run.
 
 The PostgreSQL specs only create temporary objects. CI runs them against the `postgres`
