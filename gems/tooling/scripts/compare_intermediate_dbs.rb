@@ -37,8 +37,17 @@ end
 seq_path, conc_path = ARGV
 abort "usage: compare_intermediate_dbs.rb SEQUENTIAL_DB CONCURRENT_DB" unless seq_path && conc_path
 
-seq = Extralite::Database.new(seq_path)
-conc = Extralite::Database.new(conc_path)
+# Relative paths are relative to the current directory. A missing file is an
+# error: SQLite would create it, and two new empty databases compare as identical.
+# `legacy` skips Extralite's own setup, which would switch the file to WAL.
+def open_read_only(path)
+  path = File.expand_path(path)
+  abort "Database not found: #{path}" unless File.file?(path)
+  Extralite::Database.new(path, read_only: true, legacy: true)
+end
+
+seq = open_read_only(seq_path)
+conc = open_read_only(conc_path)
 
 seq_tables = tables(seq)
 conc_tables = tables(conc)
