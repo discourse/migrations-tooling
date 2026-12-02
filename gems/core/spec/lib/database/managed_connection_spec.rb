@@ -189,6 +189,20 @@ RSpec.describe Migrations::Database::ManagedConnection do
     end
   end
 
+  it "raises the fork error and keeps the reason when a connection cannot reopen afterwards" do
+    driver.fork_policy = :reopen
+    @connection = described_class.open(driver)
+    allow(Process).to receive(:fork) do
+      driver.open_error = RuntimeError.new("reopen failed")
+      raise Errno::EAGAIN
+    end
+    expect { manager.fork {} }.to raise_error(Errno::EAGAIN)
+    expect { @connection.with {} }.to raise_error(
+      described_class::UnavailableError,
+      /reopen failed/,
+    )
+  end
+
   it "restores earlier resources when preparation of another resource fails" do
     driver.fork_policy = :reopen
     @connection = described_class.open(driver)

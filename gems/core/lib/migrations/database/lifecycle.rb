@@ -41,6 +41,9 @@ module Migrations
           @mutex.synchronize { @connections.size }
         end
 
+        # A connection that cannot be reopened stays failed and reports why when
+        # it is used. If preparing or the block already raised, that error is
+        # re-raised instead of a {RecoveryError}, because it is the cause.
         # @return the block's result
         # @raise [UnsafeForkError] if a connection cannot be forked
         # @raise [RecoveryError] if a connection cannot be reopened
@@ -55,6 +58,8 @@ module Migrations
                 connection.prepare_fork!
               end
               yield
+            rescue Exception => fork_error
+              raise
             ensure
               restore_errors = []
               prepared_connections.reverse_each do |connection|
@@ -62,7 +67,7 @@ module Migrations
               rescue Exception => error
                 restore_errors << error
               end
-              if restore_errors.any?
+              if restore_errors.any? && !fork_error
                 raise RecoveryError,
                       "Restoring database connections failed: #{restore_errors.map(&:message).join("; ")}"
               end
