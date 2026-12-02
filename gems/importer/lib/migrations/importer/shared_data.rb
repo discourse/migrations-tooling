@@ -41,16 +41,12 @@ module Migrations
       end
 
       def load_mapping(sql)
-        rows = @discourse_db.query_array(sql)
-        first_row = rows.first
+        result = @discourse_db.query_result(sql)
 
-        return {} if first_row.nil?
-
-        has_multiple_values = first_row.size > 2
-        if has_multiple_values
-          rows.to_h { |key, *values| [key, values] }
+        if result.column_count > 2
+          result.rows.to_h { |key, *values| [key, values] }
         else
-          rows.to_h
+          result.rows.to_h
         end
       end
 

@@ -51,6 +51,18 @@ RSpec.describe Migrations::Importer::DiscourseDB, :rails do
     expect(db.query_array("SELECT 42")).to eq([42])
   end
 
+  it "loads single-value and multiple-value mappings" do
+    shared = Migrations::Importer::SharedData.new(db)
+
+    expect(shared.load_mapping("SELECT id, id + 1 FROM generate_series(1, 2) AS rows(id)")).to eq(
+      { 1 => 2, 2 => 3 },
+    )
+    expect(
+      shared.load_mapping("SELECT id, id + 1, id + 2 FROM generate_series(1, 2) AS rows(id)"),
+    ).to eq({ 1 => [2, 3], 2 => [3, 4] })
+    expect(shared.load_mapping("SELECT 1, 2 WHERE false")).to eq({})
+  end
+
   it "stores NOW() timestamps in UTC" do
     db.query_array("CREATE TEMP TABLE _db_spec_now (id int NOT NULL, created_at timestamp)")
     db.copy_data("_db_spec_now", %i[id created_at], [{ id: 1, created_at: "NOW()" }]) { |_i, _s| }
