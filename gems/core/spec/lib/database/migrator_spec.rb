@@ -74,5 +74,23 @@ RSpec.describe Migrations::Database::Migrator do
         end
       end
     end
+
+    it "closes the database when a migration fails" do
+      Dir.mktmpdir do |storage_path|
+        migrations_path = File.join(storage_path, "migrations")
+        FileUtils.mkdir_p(migrations_path)
+        File.write(File.join(migrations_path, "001-broken.sql"), "CREATE TABLE broken (")
+        opened = []
+        allow(Migrations::Database::Connection).to receive(
+          :open_database,
+        ).and_wrap_original do |original, **options|
+          original.call(**options).tap { |db| opened << db }
+        end
+
+        expect { migrate(migrations_path:, storage_path:) {} }.to raise_error(Extralite::Error)
+        expect(opened.size).to eq(1)
+        expect(opened.first).to be_closed
+      end
+    end
   end
 end
