@@ -5,6 +5,15 @@ on:
     branches:
       - main
   pull_request:
+  # Core changes (new migrations, changed models) can break the tooling without
+  # any change here, so the Discourse job also runs every night against core.
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      discourse_ref:
+        description: "Discourse branch, tag or commit to test against"
+        default: main
 
 jobs:
   lint:
@@ -52,7 +61,92 @@ jobs:
           ruby-version: '4.0'
           bundler-cache: true
 
-      # Specs tagged :rails or :discourse need a Discourse install and are skipped here.
+      # Specs tagged :rails or :discourse need a Discourse install; they run in the Discourse job.
       - name: Run specs
         working-directory: gems/${{ matrix.gem }}
         run: ../../bin/rspec
+
+  discourse:
+    runs-on: ubuntu-latest
+    name: Discourse
+    container: discourse/discourse_test:release
+    timeout-minutes: 30
+
+    defaults:
+      run:
+        shell: bash
+
+    env:
+      RAILS_ENV: test
+      PGUSER: discourse
+      PGPASSWORD: discourse
+      LOAD_PLUGINS: 1
+      PLUGIN_DIR: plugins/migrations-tooling
+
+    steps:
+      - name: Set working directory owner
+        run: chown root:root .
+
+      - name: Checkout Discourse
+        uses: actions/checkout@v7
+        with:
+          repository: discourse/discourse
+          ref: ${{ inputs.discourse_ref || 'main' }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Checkout plugin
+        uses: actions/checkout@v7
+        with:
+          path: ${{ env.PLUGIN_DIR }}
+          persist-credentials: false
+
+      - name: Start redis
+        run: redis-server /etc/redis/redis.conf --daemonize yes --logfile ""
+
+      - name: Start Postgres
+        run: |
+          chown -R postgres /var/run/postgresql
+          sudo -E -u postgres script/start_test_db.rb
+          sudo -u postgres psql -c "CREATE ROLE $PGUSER LOGIN SUPERUSER PASSWORD '$PGPASSWORD';"
+
+      - name: Symlink vendor/bundle from image
+        run: ln -s /var/www/discourse/vendor/bundle vendor/bundle
+
+      - name: Setup gems
+        run: |
+          bundle config set --local path vendor/bundle
+          bundle config set --local deployment true
+          bundle config set --local without development
+          bundle install --jobs $(($(nproc) - 1))
+          # The :discourse specs run without Rails, with the plugin's own Gemfile.
+          BUNDLE_GEMFILE="$PLUGIN_DIR/Gemfile" bundle install --jobs $(($(nproc) - 1))
+
+      # The markdown engine builds its parser bundle from core's frontend sources.
+      - name: pnpm install
+        run: pnpm install --frozen-lockfile
+
+      - name: Create and migrate database
+        run: |
+          bin/rake db:create
+          script/silence_successful_output bin/rake db:migrate
+
+      - name: Run all schema and converter checks (disco check)
+        run: $PLUGIN_DIR/bin/disco check
+
+      # The specs that need neither ran in the test job. Core has none of these.
+      - name: Specs that read Discourse's files (:discourse)
+        run: |
+          for gem in tooling converters importer; do
+            echo "== migrations-$gem =="
+            (cd "$PLUGIN_DIR/gems/$gem" && ../../bin/rspec --tag discourse)
+          done
+
+      - name: Specs that boot Rails (:rails)
+        env:
+          MIGRATIONS_RAILS: "1"
+        run: |
+          for gem in tooling converters importer; do
+            echo "== migrations-$gem =="
+            (cd "$PLUGIN_DIR/gems/$gem" && ../../bin/rspec --tag rails)
+          done
