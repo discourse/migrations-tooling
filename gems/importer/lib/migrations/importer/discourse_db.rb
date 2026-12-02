@@ -14,6 +14,7 @@ module Migrations
       def initialize
         @connection = PG::Connection.new(database_configuration)
         @connection.type_map_for_results = PG::BasicTypeMapForResults.new(@connection)
+        @connection.field_name_type = :symbol
         @columns = {}
         configure_session
       end
@@ -266,7 +267,7 @@ module Migrations
           @connection
             .exec_params(sql, [table_name.to_s])
             .to_a
-            .to_h { |row| [row["name"].to_sym, row["pg_type"]] }
+            .to_h { |row| [row[:name].to_sym, row[:pg_type]] }
         end
       end
 
