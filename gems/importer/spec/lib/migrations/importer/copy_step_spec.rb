@@ -24,7 +24,7 @@ RSpec.describe "Migrations::Importer::CopyStep" do
       rows_query "SELECT id FROM records WHERE id >= ? ORDER BY id", 2
 
       attr_reader :events
-      public :fetch_rows
+      public :fetch_rows, :total_count
 
       private
 
@@ -43,6 +43,26 @@ RSpec.describe "Migrations::Importer::CopyStep" do
     end
   end
   let(:step) { step_class.new(@database, nil, nil, nil) }
+
+  describe "#total_count" do
+    it "counts rows without query parameters" do
+      step_class.total_rows_query "SELECT COUNT(*) FROM records"
+
+      expect(step.total_count).to eq(4)
+    end
+
+    it "forwards a query parameter to the database" do
+      step_class.total_rows_query "SELECT COUNT(*) FROM records WHERE id >= ?", 2
+
+      expect(step.total_count).to eq(3)
+    end
+
+    it "forwards multiple query parameters in order" do
+      step_class.total_rows_query "SELECT COUNT(*) FROM records WHERE id >= ? AND id < ?", 2, 4
+
+      expect(step.total_count).to eq(2)
+    end
+  end
 
   it "defers work until consumption and reports progress after each transformed or skipped row" do
     rows = step.fetch_rows

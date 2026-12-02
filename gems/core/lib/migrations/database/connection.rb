@@ -83,8 +83,8 @@ module Migrations
       end
       alias query_single_splat query_value
 
-      def count(sql)
-        query_value(sql).to_i
+      def count(sql, *parameters)
+        query_value(sql, *parameters).to_i
       end
 
       def tables
