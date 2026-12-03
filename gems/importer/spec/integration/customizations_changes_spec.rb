@@ -90,12 +90,14 @@ RSpec.describe "customizations changed since a snapshot", :rails do
     expect(apply!.entries.map(&:status)).to eq(%i[unchanged unchanged])
   end
 
-  it "plans a new subcategory in a dry run when its new parent is created first" do
+  it "creates parent categories before children and resolves settings against the new records" do
     parent = Fabricate(:category, slug: "parent")
     child = Fabricate(:category, slug: "child", parent_category: parent)
+    SiteSetting.digest_suppress_categories = child.id.to_s
     export_items(
+      "site_settings" => [{ "name" => "digest_suppress_categories", "target" => "template" }],
       "categories" =>
-        [parent, child].map do |category|
+        [child, parent].map do |category|
           {
             "match" => {
               "slug_path" => category.slug_path.join("/"),
@@ -105,13 +107,17 @@ RSpec.describe "customizations changed since a snapshot", :rails do
           }
         end,
     )
+    SiteSetting.digest_suppress_categories = ""
     child.destroy!
     parent.destroy!
 
-    expect(apply!(dry_run: true).entries.map(&:status)).to eq(%i[changed changed])
+    expect(apply!(dry_run: true).entries.map(&:status)).to eq(%i[changed changed changed])
     expect(Category.exists?(slug: "parent")).to eq(false)
     apply!
-    expect(Category.find_by_slug_path(%w[parent child])).to be_present
+    expect(SiteSetting.digest_suppress_categories).to eq(
+      Category.find_by_slug_path(%w[parent child]).id.to_s,
+    )
+    expect(apply!.entries.map(&:status)).to eq(%i[unchanged unchanged unchanged])
   end
 
   it "removes deleted local theme fields and reset translation overrides" do

@@ -39,9 +39,22 @@ module Migrations
             run_section("themes", label: "theme settings") do |entry|
               @themes.apply_relations(entry)
             end
-            run_section("site_settings") { |entry, last_try| @site_settings.call(entry, last_try:) }
+            settings = section_entries("site_settings")
+            references, ordinary =
+              settings.partition do |entry|
+                value = entry["value"]
+                value.is_a?(Hash) && (value.key?("groups") || value.key?("categories"))
+              end
+            pending_settings = apply_site_settings(ordinary)
             run_section("groups") { |entry| @groups.call(entry) }
-            run_section("categories") { |entry| @categories.call(entry) }
+            categories =
+              section_entries("categories").sort_by do |entry|
+                keys = entry["match"]
+                keys.is_a?(Hash) ? keys["slug_path"].to_s.count("/") : 0
+              end
+            run_section("categories", categories) { |entry| @categories.call(entry) }
+            pending_settings.concat(apply_site_settings(references))
+            apply_site_settings(pending_settings, last_try: true)
             run_section("translation_overrides") { |entry| @translation_overrides.call(entry) }
             # Last, so template permalinks find categories created above.
             run_section("permalinks") { |entry| @permalinks.call(entry) }
@@ -69,26 +82,30 @@ module Migrations
           @permalinks = Apply::Permalinks.new(@matcher, lookup, target: @target, dry_run: @dry_run)
         end
 
-        def run_section(section, label: section)
-          entries = @items[section]
-          return if entries.nil?
-          raise Error, "manifest section #{section} must be a list" unless entries.is_a?(Array)
-
+        def apply_site_settings(entries, last_try: false)
           retries = []
           entries.each do |entry|
-            next unless entry.is_a?(Hash) && entry["target"] == @target
-
-            apply_item(section, label, entry, last_try: false) { yield entry, false }
+            apply_item("site_settings", "site_settings", entry) do
+              @site_settings.call(entry, last_try:)
+            end
           rescue Apply::RetryLater
             retries << entry
           end
-
-          retries.each do |entry|
-            apply_item(section, label, entry, last_try: true) { yield entry, true }
-          end
+          retries
         end
 
-        def apply_item(section, label, entry, last_try:)
+        def section_entries(section)
+          entries = @items[section]
+          return [] if entries.nil?
+          raise Error, "manifest section #{section} must be a list" unless entries.is_a?(Array)
+          entries.select { |entry| entry.is_a?(Hash) && entry["target"] == @target }
+        end
+
+        def run_section(section, entries = section_entries(section), label: section)
+          entries.each { |entry| apply_item(section, label, entry) { yield entry } }
+        end
+
+        def apply_item(section, label, entry)
           @report.item(label, Labels.for(section, entry)) do
             # A savepoint per item: a failed statement must not abort the
             # surrounding transaction, and an item is never half applied.
