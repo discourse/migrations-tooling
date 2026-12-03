@@ -16,6 +16,14 @@ module Migrations
           SkipReason = Database::FilesDB::Enums::UploadSkipReason
           UploadFileType = Database::FilesDB::Enums::UploadFileType
 
+          # IntermediateDBs written with the original integer UploadType enum.
+          LEGACY_UPLOAD_TYPES = {
+            "0" => Database::IntermediateDB::Enums::UploadType::AVATAR,
+            "1" => Database::IntermediateDB::Enums::UploadType::CARD_BACKGROUND,
+            "2" => Database::IntermediateDB::Enums::UploadType::CUSTOM_EMOJI,
+            "3" => Database::IntermediateDB::Enums::UploadType::PROFILE_BACKGROUND,
+          }.freeze
+
           UPLOAD_COLUMNS =
             Database::FilesDB::Upload.method(:create).parameters.map { |_type, name| name }.freeze
 
@@ -55,7 +63,10 @@ module Migrations
 
           def produce(emit_work:, emit_result:)
             intermediate_db.query("SELECT * FROM upload_sources ORDER BY id") do |row|
-              emit_work.call(row) if @output_existing_ids.exclude?(row[:id])
+              next if @output_existing_ids.include?(row[:id])
+
+              row[:type] = LEGACY_UPLOAD_TYPES.fetch(row[:type].to_s, row[:type])
+              emit_work.call(row)
             end
           end
 
