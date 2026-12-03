@@ -5,8 +5,9 @@ module Migrations
     module Discourse
       class BadgeGroupings < Conversion::Step
         source do
-          # Skip the system badge groupings.
-          reads_table "badge_groupings", where: "id NOT IN (1, 2, 3, 4, 5)"
+          # The importer reuses groupings by name. System groupings need a
+          # mapping too, since custom badges can refer to them.
+          reads_table "badge_groupings"
         end
 
         processor do
