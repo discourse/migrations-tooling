@@ -97,7 +97,7 @@ module Migrations
           row[:full_name] = sanitize_string(row[:full_name], MAX_FULL_NAME_LENGTH)
           row[:title] = sanitize_string(row[:title])
           row[:bio_raw] = sanitize_string(row[:bio_raw])
-          row[:bio_cooked] = PrettyText.cook(row[:bio_raw]) if row[:bio_raw]
+          row[:bio_cooked] = PrettyText.cook(row[:bio_raw]) if row[:bio_raw].present?
           row[:incoming_email] = incoming_email(row)
           row[:membership_request_template] = sanitize_string(
             row[:membership_request_template],
@@ -196,9 +196,10 @@ module Migrations
         end
 
         def incoming_email(row)
+          return if row[:incoming_email].blank?
+
           group = Group.new(incoming_email: row[:incoming_email])
           group.downcase_incoming_email
-          return if group.incoming_email.blank?
 
           group.incoming_email_validator
           if group.errors.any?

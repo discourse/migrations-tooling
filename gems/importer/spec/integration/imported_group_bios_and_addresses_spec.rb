@@ -9,7 +9,7 @@ RSpec.describe "imported group bios and addresses", :rails do
     @source.execute(<<~SQL)
       INSERT INTO groups (original_id, name, bio_raw, incoming_email)
       VALUES (1, 'group_one', '**hello**', ' One@Example.com|two@example.com '),
-             (2, 'group_two', NULL, 'two@example.com'), (3, 'group_three', NULL, 'invalid'),
+             (2, 'group_two', '', 'two@example.com'), (3, 'group_three', NULL, 'invalid'),
              (4, 'group_four', NULL, 'taken@example.com')
     SQL
 
@@ -26,6 +26,9 @@ RSpec.describe "imported group bios and addresses", :rails do
     expect(
       destination.query_array("SELECT bio_cooked FROM groups WHERE name = 'group_one'").to_a,
     ).to eq([PrettyText.cook("**hello**")])
+    expect(
+      destination.query_array("SELECT bio_cooked FROM groups WHERE name = 'group_two'").to_a,
+    ).to eq([nil])
     expect(reporter).to have_received(:notice).at_least(3).times
   end
 end
