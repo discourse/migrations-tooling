@@ -239,9 +239,8 @@ RSpec.describe Migrations::Conversion::StepScheduler, :integration do
       define_steps(
         Listing:
           step_class(partitioned: true) do
-            def process(item)
-              return unless item[:id] % 5 == 0
-
+            # Every worker runs this once, however many chunks it gets.
+            def setup
               targets =
                 (Dir.children("/proc/self/fd") - %w[0 1 2]).filter_map do |fd|
                   File.readlink("/proc/self/fd/#{fd}")
@@ -250,6 +249,9 @@ RSpec.describe Migrations::Conversion::StepScheduler, :integration do
                 end
               path = File.join(ENV.fetch("FORK_SPEC_DESCRIPTORS"), Process.pid.to_s)
               File.write(path, targets.join("\n"))
+            end
+
+            def process(item)
             end
           end,
         # Runs at the same time, holding its own connection and pipes.
@@ -262,15 +264,24 @@ RSpec.describe Migrations::Conversion::StepScheduler, :integration do
       )
 
     ENV["FORK_SPEC_DESCRIPTORS"] = descriptors_dir
+    # What the spec process itself was started with (CI hands it extra pipes).
+    inherited =
+      Dir
+        .children("/proc/self/fd")
+        .filter_map do |fd|
+          File.readlink("/proc/self/fd/#{fd}")
+        rescue Errno::ENOENT
+          nil
+        end
     run_steps(steps, budget: 4)
 
     listings =
       Dir.children(descriptors_dir).map { |name| File.read(File.join(descriptors_dir, name)).lines }
-    expect(listings.size).to be > 1
+    expect(listings.size).to eq(3)
     listings.each do |targets|
       # Its own output pipe and the step's chunk queue; no socket at all.
       expect(targets.grep(/\Asocket:/)).to be_empty
-      expect(targets.grep(/\Apipe:/).size).to eq(2)
+      expect((targets.map(&:chomp) - inherited).grep(/\Apipe:/).size).to eq(2)
     end
   ensure
     ENV.delete("FORK_SPEC_DESCRIPTORS")
