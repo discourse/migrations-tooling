@@ -16,8 +16,18 @@ module Migrations
               super
 
               klass.requires_mapping :existing_tag_by_name, "SELECT LOWER(name), id FROM tags"
+              klass.requires_set :used_slugs, "SELECT LOWER(slug) FROM tags WHERE slug <> ''"
               klass.table_name :tags
-              klass.column_names %i[id name description target_tag_id locale created_at updated_at]
+              klass.column_names %i[
+                                   id
+                                   name
+                                   slug
+                                   description
+                                   target_tag_id
+                                   locale
+                                   created_at
+                                   updated_at
+                                 ]
               klass.store_mapped_ids true
             end
           end
@@ -68,6 +78,9 @@ module Migrations
             ] if row[:description]
 
             return nil if apply_transforms(row).nil?
+
+            slug = Slug.for(cleaned_name, "")
+            row[:slug] = slug.present? && @used_slugs.add?(slug.downcase) ? slug : ""
 
             super
           end
