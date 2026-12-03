@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "net/http"
+require "securerandom"
 
 module Migrations
   module Importer
@@ -102,7 +103,7 @@ module Migrations
 
         def verify_s3_uploads_configuration!
           Tempfile.open("discourse-s3-test") do |tmpfile|
-            tmpfile.write("test")
+            tmpfile.write(SecureRandom.hex(32))
             tmpfile.rewind
 
             upload = nil
