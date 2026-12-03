@@ -41,12 +41,22 @@ module Migrations
         private
 
         def transform_row(row)
-          suspended_at = DateTime.parse(row[:created_at]).to_time.utc.round(6)
+          begin
+            suspended_at = utc_time(row[:created_at])
+            row[:expires_at] = utc_time(row[:expires_at]).iso8601(6) if row[:expires_at]
+          rescue Date::Error
+            notice("Skipping suspension for user #{row[:target_user_id]}: invalid timestamp")
+            return
+          end
           return unless @existing_suspensions.add?(row[:target_user_id], suspended_at)
 
           row[:created_at] = suspended_at.iso8601(6)
           row[:action] = UserHistory.actions[:suspend_user]
           super
+        end
+
+        def utc_time(value)
+          DateTime.parse(value).to_time.utc.round(6)
         end
       end
     end
