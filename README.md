@@ -30,6 +30,11 @@ It runs in one of two modes, depending on where the plugin is:
   doesn't boot Rails. Commands that need Rails (`import`, `upload`, `schema`, `check`) and
   converters that need Discourse's files (`convert discourse`) refuse to run.
 
+A plugin symlinked into `plugins/` can use core's `script/disco` or the linked
+`plugins/migrations-tooling/bin/disco`. When running directly from the external
+checkout, set `DISCOURSE_ROOT` to the Discourse install. `DISCO_STANDALONE=1`
+still forces standalone mode.
+
 The commands are registered in `disco/register.rb`.
 
 ## Converters
