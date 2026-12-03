@@ -30,11 +30,9 @@ module Migrations
 
         # Every worker comes from the fork server, which must start before the run
         # opens its database or starts a thread.
-        unless no_fork
-          job =
-            StepJob.new(step_factory: method(:create_step), shared_args: method(:shared_step_args))
-          fork_server = ForkServer.start(handler: job)
-        end
+        step_job =
+          StepJob.new(step_factory: method(:create_step), shared_args: method(:shared_step_args))
+        fork_server = ForkServer.start(handler: step_job) unless no_fork
         create_database
 
         # Titles are known from the step classes (no instantiation, no queries),
@@ -46,8 +44,7 @@ module Migrations
         StepScheduler.new(
           step_classes:,
           reporter: @reporter,
-          step_factory: method(:create_step),
-          shared_args: method(:shared_step_args),
+          step_job:,
           fork_server:,
           shard_manager: @shard_manager,
           writer: @writer,

@@ -17,7 +17,7 @@ module Migrations
         @shared_args = shared_args
       end
 
-      # Also builds the inline worker's step under `--no-fork`.
+      # Also builds the step for planning and the inline worker's under `--no-fork`.
       def build_step(step_class, shared_args = shared_args_for(step_class))
         @step_factory.call(step_class, **shared_args)
       end
@@ -26,9 +26,9 @@ module Migrations
       #   `boundaries` (the chunk lower bounds, empty for an unpartitioned step)
       # @param connection [IO] where progress, results and worker exits go
       def call(request, connection)
-        step_class = resolve(request.fetch("step"))
-        shards = request.fetch("shards")
-        boundaries = request.fetch("boundaries")
+        step_class = resolve(request.fetch(:step))
+        shards = request.fetch(:shards)
+        boundaries = request.fetch(:boundaries)
         shared_args = shared_args_for(step_class)
         chunk_queue = ChunkQueue.filled(boundaries.size) if boundaries.any?
 

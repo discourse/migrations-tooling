@@ -50,7 +50,7 @@ RSpec.describe Migrations::Conversion::Base do
       expect(scheduler_args[:max_parallel_steps]).to eq(3)
       expect(scheduler_args[:budget]).to be > 0
       expect(scheduler_args[:reporter]).to be(reporter)
-      expect(scheduler_args[:step_factory]).to respond_to(:call)
+      expect(scheduler_args[:step_job]).to be_a(Migrations::Conversion::StepJob)
     end
 
     it "runs inline after a forked run of the same converter" do

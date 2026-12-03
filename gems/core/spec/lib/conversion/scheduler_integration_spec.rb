@@ -580,7 +580,7 @@ RSpec.describe Migrations::Conversion::StepScheduler, :integration do
 
     step_classes = [TempIntegrationSteps::Topics]
     reporter = MiniProgress::Factory.build(titles: step_classes.map(&:title))
-    open_descriptors = -> { Dir.children("/proc/self/fd").size if File.directory?("/proc/self/fd") }
+    open_descriptors = -> { descriptor_targets.size if File.directory?("/proc/self/fd") }
     descriptors_before = open_descriptors.call
 
     # The run forks the server and the server forks the job, once each; the job's
@@ -604,7 +604,7 @@ RSpec.describe Migrations::Conversion::StepScheduler, :integration do
     # The server, the job and the first worker, all gone.
     started = Dir.children(pid_dir).map(&:to_i)
     expect(started.size).to eq(3)
-    started.each { |pid| expect { Process.kill(0, pid) }.to raise_error(Errno::ESRCH) }
+    expect(started.map { |pid| process_gone?(pid) }).to all(be(true))
     # At most, because garbage collection may close an older descriptor meanwhile.
     expect(open_descriptors.call).to be <= descriptors_before if descriptors_before
   ensure

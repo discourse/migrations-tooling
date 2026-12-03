@@ -96,6 +96,19 @@ RSpec.describe Migrations::Conversion::Base do
     errors = File.read(@err)
     expect(errors).to include(I18n.t("cli.aborted"))
     expect(errors).not_to include("Interrupt")
-    workers.each { |worker| expect { Process.kill(0, worker) }.to raise_error(Errno::ESRCH) }
+    expect(workers.map { |worker| process_gone?(worker) }).to all(be(true))
+  end
+
+  it "stops the workers when only the run process gets SIGTERM" do
+    pid = start_run("SLEEP" => "1")
+    with_deadline(60) { sleep 0.05 until Dir.glob(File.join(@dir, "worker-*")).size >= 2 }
+    workers = Dir.glob(File.join(@dir, "worker-*")).map { |path| path[/\d+\z/].to_i }
+
+    Process.kill("TERM", pid)
+    status = wait_for(pid, 30)
+
+    expect(status.exitstatus).to eq(130)
+    expect(File.read(@err)).to include(I18n.t("cli.aborted"))
+    expect(workers.map { |worker| process_gone?(worker) }).to all(be(true))
   end
 end

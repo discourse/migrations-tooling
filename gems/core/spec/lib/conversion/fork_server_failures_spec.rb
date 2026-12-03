@@ -200,11 +200,8 @@ RSpec.describe Migrations::Conversion::StepScheduler, :integration do
   it "fails a step the fork server doesn't know" do
     early = define_steps(Early: step_class(&insert_into("users")))
     Migrations::Database::IntermediateDB.close
-    server =
-      Migrations::ForkServer.start(
-        handler:
-          Migrations::Conversion::StepJob.new(step_factory: ->(step_class) { step_class.new }),
-      )
+    step_job = Migrations::Conversion::StepJob.new(step_factory: ->(step_class) { step_class.new })
+    server = Migrations::ForkServer.start(handler: step_job)
     TempForkSteps.const_set("Late", step_class(&insert_into("topics")))
     step_classes = [*early, TempForkSteps::Late]
     reporter = MiniProgress::Factory.build(titles: step_classes.map(&:title))
@@ -217,7 +214,7 @@ RSpec.describe Migrations::Conversion::StepScheduler, :integration do
           step_classes:,
           budget: 2,
           reporter:,
-          step_factory: ->(step_class) { step_class.new },
+          step_job:,
           shard_manager: @shard_manager,
           writer: @writer,
           fork_server: server,
@@ -232,6 +229,33 @@ RSpec.describe Migrations::Conversion::StepScheduler, :integration do
     server&.stop
   end
 
+  it "hands the workers their chunk boundaries with the types the source returned" do
+    keyed_by =
+      lambda do |boundaries|
+        Class.new(Migrations::Conversion::Step) do
+          source do
+            partition_by :id, from: "items"
+            define_method(:partition_boundaries) { |_count| boundaries }
+            define_method(:items) do
+              unless chunk.compact.all? { |value| boundaries.include?(value) }
+                raise "chunk #{chunk.inspect}"
+              end
+              []
+            end
+          end
+
+          processor do
+            def process(item)
+            end
+          end
+        end
+      end
+    dates = [Date.new(2024, 1, 1), Date.new(2024, 6, 1), Date.new(2025, 1, 1)]
+    binary_ids = ["\x00\xFF\x10".b, "\x80\x00\x01".b, "\xFE\xFF\xFF".b]
+
+    run_steps(define_steps(Dated: keyed_by.call(dates), Binary: keyed_by.call(binary_ids)))
+  end
+
   it "gives a worker none of another step's descriptors", if: File.directory?("/proc/self/fd") do
     descriptors_dir = File.join(File.dirname(@db_path), "descriptors")
     FileUtils.mkdir_p(descriptors_dir)
@@ -241,14 +265,8 @@ RSpec.describe Migrations::Conversion::StepScheduler, :integration do
           step_class(partitioned: true) do
             # Every worker runs this once, however many chunks it gets.
             def setup
-              targets =
-                (Dir.children("/proc/self/fd") - %w[0 1 2]).filter_map do |fd|
-                  File.readlink("/proc/self/fd/#{fd}")
-                rescue Errno::ENOENT
-                  nil
-                end
               path = File.join(ENV.fetch("FORK_SPEC_DESCRIPTORS"), Process.pid.to_s)
-              File.write(path, targets.join("\n"))
+              File.write(path, descriptor_targets.join("\n"))
             end
 
             def process(item)
@@ -265,14 +283,7 @@ RSpec.describe Migrations::Conversion::StepScheduler, :integration do
 
     ENV["FORK_SPEC_DESCRIPTORS"] = descriptors_dir
     # What the spec process itself was started with (CI hands it extra pipes).
-    inherited =
-      Dir
-        .children("/proc/self/fd")
-        .filter_map do |fd|
-          File.readlink("/proc/self/fd/#{fd}")
-        rescue Errno::ENOENT
-          nil
-        end
+    inherited = descriptor_targets
     run_steps(steps, budget: 4)
 
     listings =
@@ -281,7 +292,9 @@ RSpec.describe Migrations::Conversion::StepScheduler, :integration do
     listings.each do |targets|
       # Its own output pipe and the step's chunk queue; no socket at all.
       expect(targets.grep(/\Asocket:/)).to be_empty
-      expect((targets.map(&:chomp) - inherited).grep(/\Apipe:/).size).to eq(2)
+      own = targets.map(&:chomp) - inherited
+      expect(own.grep(/\Apipe:/).size).to eq(2),
+      "worker has #{own.inspect}, the spec had #{inherited.inspect}"
     end
   ensure
     ENV.delete("FORK_SPEC_DESCRIPTORS")

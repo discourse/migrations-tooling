@@ -18,9 +18,8 @@ module Migrations
 
       # @param step_classes [Array<Class<Step>>] every step in the run, in any order
       # @param reporter [MiniProgress::Reporter] shared by all steps to report progress
-      # @param step_factory [#call] builds a step from its class, `->(step_class) { step }`,
-      #   for planning and for inline runs (workers use the fork server's copy)
-      # @param shared_args [#call, nil] a step's shared data for inline runs (see {StepJob})
+      # @param step_job [StepJob] builds the steps for planning and for inline runs
+      #   (the fork server has its own copy for the workers)
       # @param fork_server [ForkServer, nil] starts the steps' job processes; nil
       #   runs each step inline, one at a time (`--no-fork`)
       # @param shard_manager [ShardManager] hands out the per-worker shard databases
@@ -34,18 +33,16 @@ module Migrations
       def initialize(
         step_classes:,
         reporter:,
-        step_factory:,
+        step_job:,
         shard_manager:,
         writer:,
         budget:,
         max_parallel_steps: nil,
-        fork_server: nil,
-        shared_args: nil
+        fork_server: nil
       )
         @step_classes = step_classes
         @reporter = reporter
-        @step_factory = step_factory
-        @shared_args = shared_args
+        @step_job = step_job
         @shard_manager = shard_manager
         @writer = writer
         @fork_server = fork_server
@@ -78,6 +75,7 @@ module Migrations
         started_at = monotonic_time
         @consolidator = Consolidator.new(@shard_manager, @writer)
 
+        aborted = true
         begin
           @mutex.synchronize do
             loop do
@@ -86,7 +84,11 @@ module Migrations
               @condition.wait(@mutex)
             end
           end
+          aborted = false
         ensure
+          # An aborted run (Ctrl-C, SIGTERM) starts no more jobs and stops the
+          # running ones, so their steps fail instead of being merged.
+          @fork_server&.stop if aborted
           # The wait loop can raise (Ctrl-C lands in `@condition.wait`) while the
           # coordinator threads and the consolidator still run; join and drain
           # them before `Base#run`'s ensure tears down the IntermediateDB and
@@ -197,7 +199,7 @@ module Migrations
           # The coordinator surfaces a planning failure via `value`; without this,
           # the thread would also report the exception to stderr on its own.
           Thread.current.report_on_exception = false
-          StepCoordinator.compute_plan(step_class:, step_factory: @step_factory, fork_count:)
+          StepCoordinator.compute_plan(step_class:, step_job: @step_job, fork_count:)
         end
       end
 
@@ -225,8 +227,7 @@ module Migrations
       def build_coordinator(step_class, fork_count, plan)
         StepCoordinator.new(
           step_class:,
-          step_factory: @step_factory,
-          shared_args: @shared_args,
+          step_job: @step_job,
           fork_server: @fork_server,
           reporter: @reporter,
           scheduler: self,

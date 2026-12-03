@@ -41,8 +41,8 @@ module Migrations
       # fork-starved step, on the scheduler's planner thread while other steps run.
       #
       # @return [Array(Array, Integer)] `[boundaries, total]`
-      def self.compute_plan(step_class:, step_factory:, fork_count:)
-        step = step_factory.call(step_class)
+      def self.compute_plan(step_class:, step_job:, fork_count:)
+        step = step_job.build_step(step_class, {}) # planning needs no shared data
         begin
           source = step.source
           boundaries =
@@ -56,9 +56,7 @@ module Migrations
       attr_reader :step_class
 
       # @param step_class [Class<Step>] the step this coordinator runs
-      # @param step_factory [#call] builds a step from its class, `->(step_class) { step }`,
-      #   for planning (the source only) and for the inline worker
-      # @param shared_args [#call, nil] the step's shared data for the inline worker (see {StepJob})
+      # @param step_job [StepJob] builds the step for planning and for the inline worker
       # @param fork_server [ForkServer, nil] nil runs the single worker inline (`--no-fork`)
       # @param reporter [MiniProgress::Reporter] receives the step's progress and notices
       # @param scheduler [StepScheduler] told about a step-level failure for the run summary
@@ -71,19 +69,17 @@ module Migrations
       #   into the step's normal failure path). Nil computes the plan here.
       def initialize(
         step_class:,
-        step_factory:,
+        step_job:,
         reporter:,
         scheduler:,
         shard_manager:,
         consolidator:,
         fork_server: nil,
-        shared_args: nil,
         fork_count: 1,
         plan: nil
       )
         @step_class = step_class
-        @step_factory = step_factory
-        @shared_args = shared_args
+        @step_job = step_job
         @fork_server = fork_server
         @reporter = reporter
         @scheduler = scheduler
@@ -134,8 +130,6 @@ module Migrations
         @step_handle.report_concurrency(worker_count) if worker_count > 1
         worker_count.times { shards << @shard_manager.create_shard }
 
-        # Boundaries the source returns as Time, Date or BigDecimal cross as their
-        # `to_s`, the text the Postgres adapter's `chunk_filter` puts into its SQL anyway.
         job = @fork_server.start_job(step: @step_class.name, shards:, boundaries:)
         begin
           @step_handle.with_progress(max_progress: total) do |progress|
@@ -154,8 +148,7 @@ module Migrations
         _boundaries, total = resolve_plan
         @step_handle.with_progress(max_progress: total) do |progress|
           channel = InlineProgressChannel.new(progress)
-          step_job = StepJob.new(step_factory: @step_factory, shared_args: @shared_args)
-          StepRunner.new(step: step_job.build_step(@step_class), shard_path:, channel:).run
+          StepRunner.new(step: @step_job.build_step(@step_class), shard_path:, channel:).run
           reduce_results([channel.result].compact, progress)
         end
       end
@@ -165,7 +158,7 @@ module Migrations
 
         self.class.compute_plan(
           step_class: @step_class,
-          step_factory: @step_factory,
+          step_job: @step_job,
           fork_count: @fork_count,
         )
       end
@@ -214,16 +207,15 @@ module Migrations
                 "Check the error output above for the cause."
       end
 
-      # Consumes one pipe line. {PipeProgressChannel} owns the line format in both
-      # directions; this side only dispatches on what it parsed.
-      def consume(line, progress, results)
-        kind, index, *data = PipeProgressChannel.parse(line)
+      def consume(message, progress, results)
+        kind, *data = PipeProgressChannel.decode(message)
 
         case kind
         when :progress
           increment, warnings, errors = data
           progress.update(increment_by: increment, warning_count: warnings, error_count: errors)
         when :result
+          index = message.index
           if results.key?(index)
             raise WorkerCrashedError, "Worker #{index} of #{@step_class.title} sent two results"
           end

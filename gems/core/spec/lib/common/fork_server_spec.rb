@@ -6,28 +6,28 @@ RSpec.describe Migrations::ForkServer do
   # Each request names what the job does. Runs in the job process.
   let(:handler) do
     lambda do |request, connection|
-      case request["do"]
+      case request[:do]
       when "echo_size"
-        connection.write("size #{request["data"].bytesize}\n")
+        connection.write(described_class.frame("o", 0, "size #{request[:data].bytesize}"))
       when "raise"
         raise ArgumentError, "bad request"
       when "exit"
-        exit(request["code"])
+        exit(request[:code])
       when "pid_then_sleep"
-        connection.write("#{Process.pid}\n")
+        connection.write(described_class.frame("o", 0, Process.pid))
         sleep
       when "kill_server"
         Process.kill("KILL", Process.ppid)
-        connection.write("killed\n")
+        connection.write(described_class.frame("o", 0, "killed"))
       when "workers"
-        described_class.run_workers(request["workers"].size, connection) do |index, output|
-          case request["workers"][index]
+        described_class.run_workers(request[:workers].size, connection) do |index, output|
+          case request[:workers][index]
           when "big_line"
-            output.write("#{"x" * 3_000_000}\n")
+            output.write(described_class.frame("o", index, "x" * 3_000_000))
           when "partial"
             output.write("r 0 [1,")
           when "pid_then_sleep"
-            output.write("#{Process.pid}\n")
+            output.write(described_class.frame("o", index, Process.pid))
             sleep
           when "exit_3"
             exit!(3)
@@ -42,13 +42,6 @@ RSpec.describe Migrations::ForkServer do
   end
 
   after { @server&.stop }
-
-  def gone?(pid)
-    Process.kill(0, pid)
-    false
-  rescue Errno::ESRCH
-    true
-  end
 
   def read_all(job)
     messages = []
@@ -97,7 +90,7 @@ RSpec.describe Migrations::ForkServer do
     start_server
     job = @server.start_job(do: "echo_size", data: "y" * 5_000_000)
 
-    with_deadline(10) { expect(read_all(job)).to eq(["size 5000000\n"]) }
+    with_deadline(10) { expect(read_all(job).map(&:payload)).to eq(["size 5000000"]) }
     expect(job.status).to eq("exit 0")
   ensure
     job&.close
@@ -122,7 +115,9 @@ RSpec.describe Migrations::ForkServer do
     sibling = first_exit = nil
     with_deadline(10) do
       job.each do |message|
-        message.is_a?(String) ? sibling = message.to_i : first_exit = message
+        message.is_a?(described_class::Message) ?
+          sibling = message.payload.to_i :
+          first_exit = message
         break if sibling && first_exit
       end
     end
@@ -131,7 +126,7 @@ RSpec.describe Migrations::ForkServer do
 
     # Closing the connection is how a coordinator gives up.
     job.close
-    with_deadline(10) { sleep 0.01 until gone?(sibling) }
+    with_deadline(10) { sleep 0.01 until process_gone?(sibling) }
   end
 
   it "stops a running job's workers before `stop` returns" do
@@ -140,14 +135,14 @@ RSpec.describe Migrations::ForkServer do
     workers = []
     with_deadline(10) do
       job.each do |message|
-        workers << message.to_i
+        workers << message.payload.to_i
         break if workers.size == 2
       end
     end
 
     @server.stop
 
-    expect(workers.map { |pid| gone?(pid) }).to eq([true, true])
+    expect(workers.map { |pid| process_gone?(pid) }).to eq([true, true])
   ensure
     job&.close
   end
@@ -158,7 +153,11 @@ RSpec.describe Migrations::ForkServer do
     exits = []
     with_deadline(10) do
       job.each do |message|
-        message.is_a?(String) ? Process.kill("TERM", message.to_i) : exits << message
+        if message.is_a?(described_class::Message)
+          Process.kill("TERM", message.payload.to_i)
+        else
+          exits << message
+        end
       end
     end
 
@@ -176,7 +175,9 @@ RSpec.describe Migrations::ForkServer do
     sleep 0.5 # both workers fill their pipes before anyone reads
 
     lines = with_deadline(20) { read_all(job) }
-    expect(lines.grep(String).map(&:bytesize)).to eq([3_000_001, 3_000_001])
+    expect(lines.grep(described_class::Message).map { |m| m.payload.bytesize }).to eq(
+      [3_000_000] * 2,
+    )
     expect(lines.grep(described_class::Job::WorkerExit).map(&:status)).to eq(["exit 0", "exit 0"])
   ensure
     job&.close
@@ -197,7 +198,7 @@ RSpec.describe Migrations::ForkServer do
     job = @server.start_job(do: "kill_server")
 
     with_deadline(10) do
-      expect(read_all(job)).to eq(["killed\n"])
+      expect(read_all(job).map(&:payload)).to eq(["killed"])
       expect { job.status }.to raise_error(described_class::Error, /fork server is gone/)
     end
     expect { @server.start_job(do: "echo_size", data: "") }.to raise_error(
@@ -211,7 +212,7 @@ RSpec.describe Migrations::ForkServer do
   it "reports a job that was killed" do
     start_server
     job = @server.start_job(do: "pid_then_sleep")
-    job_pid = with_deadline(10) { job.each { |line| break line.to_i } }
+    job_pid = with_deadline(10) { job.each { |message| break message.payload.to_i } }
 
     Process.kill("KILL", job_pid)
 

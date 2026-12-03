@@ -42,17 +42,14 @@ RSpec.shared_context "with a conversion run" do
     # Rows an example wrote first are committed, and the server doesn't inherit
     # the connection.
     Migrations::Database::IntermediateDB.close
-    unless no_fork
-      handler = Migrations::Conversion::StepJob.new(step_factory:, shared_args:)
-      server = Migrations::ForkServer.start(handler:)
-    end
+    step_job = Migrations::Conversion::StepJob.new(step_factory:, shared_args:)
+    server = Migrations::ForkServer.start(handler: step_job) unless no_fork
     @writer = Migrations::Database::Connection.new(path: @db_path)
     Migrations::Database::IntermediateDB.setup(@writer)
 
     with_deadline(30) do
       Migrations::Conversion::StepScheduler.new(
-        step_factory:,
-        shared_args:,
+        step_job:,
         shard_manager: @shard_manager,
         writer: @writer,
         fork_server: server,

@@ -10,9 +10,14 @@ module Migrations
   # The run forks the server before it opens any database or starts a thread.
   # For each job (in the converter: one step) the run passes one end of a fresh
   # socket pair to the server, which forks a job process that keeps only that
-  # connection. The job reads its JSON request from it, runs the handler, and
+  # connection. The job reads its request from it, runs the handler, and
   # may fork workers with {.run_workers}. Exits are reported on that connection
   # by the direct parent: the job reports its workers, the server the job.
+  #
+  # Everything a job sends back is a line `<tag> <worker index> <payload>`,
+  # written with {.frame} and read with {.parse}. The tags `x` (a worker's
+  # exit), `e` (the job's error) and `s` (the job's exit) belong to the server;
+  # the handler picks its own for the rest.
   #
   # {.fork} doesn't see native threads (e.g. V8's) or connections that didn't
   # register with {.track}; `Migrator`'s raw Extralite handle is open only
@@ -30,6 +35,8 @@ module Migrations
     # How a process exited, as its parent reports it.
     SUCCESS = "exit 0"
 
+    Message = Data.define(:tag, :index, :payload)
+
     @open = {}
     @open_mutex = Mutex.new
 
@@ -42,6 +49,17 @@ module Migrations
 
       def untrack(resource)
         @open_mutex.synchronize { @open.delete(resource.object_id) }
+      end
+
+      # @return [String] one line of a job's output
+      def frame(tag, index, payload)
+        "#{tag} #{index} #{payload}\n"
+      end
+
+      # @return [Message]
+      def parse(line)
+        tag, index, payload = line.chomp.split(" ", 3)
+        Message.new(tag:, index: index.to_i, payload: payload.to_s)
       end
 
       # @return [String] `exit <code>`, `SIG<name>`, or `not started` for nil
@@ -89,8 +107,8 @@ module Migrations
 
       # Runs in a job process: forks `count` workers, each with its own pipe for
       # its output, and forwards their complete lines to `connection`. After a
-      # worker's pipe closes, writes `x <index> <status>`, plus ` partial` when
-      # its output ended in the middle of a line.
+      # worker's pipe closes, writes its exit as an `x` line, marked `partial`
+      # when its output ended in the middle of a line.
       # @yieldparam index [Integer]
       # @yieldparam output [IO] the worker's pipe
       def run_workers(count, connection)
@@ -181,8 +199,8 @@ module Migrations
               index, pid = workers.delete(io)
               io.close
               _, status = Process.wait2(pid)
-              partial = buffers.delete(io).to_s.empty? ? "" : " partial"
-              connection.write("x #{index} #{describe(status)}#{partial}\n")
+              partial = "partial " unless buffers.delete(io).to_s.empty?
+              connection.write(frame("x", index, "#{partial}#{describe(status)}"))
             else
               buffer = buffers[io] << chunk
               newline = buffer.rindex("\n")
@@ -199,7 +217,9 @@ module Migrations
     end
 
     # Starts a job in a new process.
-    # @param request [Hash] plain data, sent as JSON
+    # @param request [Hash] sent with Marshal, so the values keep their types
+    #   (e.g. a step's chunk boundaries: dates, binary keys). It's one message
+    #   per job between our own processes; everything a job sends back is text.
     # @return [Job]
     # @raise [Error] when the server is gone
     def start_job(request)
@@ -209,12 +229,12 @@ module Migrations
       # request to a job that never reads it would block forever.
       job_end.close
       begin
-        run_end.write("#{JSON.generate(request)}\n")
+        run_end.write(Marshal.dump(request))
       rescue Errno::EPIPE, Errno::ECONNRESET
         # The job ended without reading it; its output and status say why.
       end
       Job.new(run_end)
-    rescue Errno::EPIPE, Errno::ECONNRESET
+    rescue Errno::EPIPE, Errno::ECONNRESET, IOError
       run_end.close
       raise Error, "The fork server is gone"
     ensure
@@ -240,20 +260,24 @@ module Migrations
         @connection = connection
       end
 
-      # Yields each line the job sent, and a {WorkerExit} for each worker exit.
+      # Yields a {Message} for each line the job or a worker sent, and a
+      # {WorkerExit} for each worker exit.
       # @raise [Error] when the output ends in the middle of a line
       def each
         while (line = @connection.gets)
           raise Error, "The job's output ended in the middle of a line" unless line.end_with?("\n")
 
-          if (exit = line.match(/\Ax (\d+) (.+?)( partial)?\n\z/))
-            yield WorkerExit.new(index: exit[1].to_i, status: exit[2], partial: !exit[3].nil?)
-          elsif line.start_with?("e ")
-            @error = ForkServer.decode_error(line.delete_prefix("e "))
-          elsif line.start_with?("s ")
-            @status = line.delete_prefix("s ").chomp
+          message = ForkServer.parse(line)
+          case message.tag
+          when "x"
+            status = message.payload.delete_prefix("partial ")
+            yield WorkerExit.new(index: message.index, status:, partial: status != message.payload)
+          when "e"
+            @error = ForkServer.decode_error(message.payload)
+          when "s"
+            @status = message.payload
           else
-            yield line
+            yield message
           end
         end
       rescue Errno::ECONNRESET
@@ -311,20 +335,23 @@ module Migrations
           end
         @jobs[pid] = connection
       rescue StandardError => e
-        connection.write("e #{ForkServer.encode_error(e)}\n")
+        connection.write(ForkServer.frame("e", 0, ForkServer.encode_error(e)))
         finish(connection, nil)
       end
 
       def run_job(connection)
-        request = connection.gets
-        return unless request # the run went away before it sent it
-
-        @handler.call(JSON.parse(request), connection)
+        request = read_request(connection)
+        @handler.call(request, connection) if request
       rescue StandardError => e
-        # Shown like a worker's error, and sent so the run fails with the same error.
-        $stderr.write(e.full_message)
-        connection.write("e #{ForkServer.encode_error(e)}\n")
-        exit(1)
+        # Sent so the run fails with the same error; raised so it's shown like a worker's.
+        connection.write(ForkServer.frame("e", 0, ForkServer.encode_error(e)))
+        raise
+      end
+
+      def read_request(connection)
+        Marshal.load(connection) # rubocop:disable Security/MarshalLoad -- written by the run, our parent's parent
+      rescue EOFError
+        nil # the run went away before it sent it
       end
 
       def reap
@@ -338,7 +365,7 @@ module Migrations
 
       # The job's status is the last line on its connection.
       def finish(connection, status)
-        connection.write("s #{ForkServer.describe(status)}\n")
+        connection.write(ForkServer.frame("s", 0, ForkServer.describe(status)))
       rescue Errno::EPIPE, Errno::ECONNRESET
         nil # the run gave up on the job
       ensure
