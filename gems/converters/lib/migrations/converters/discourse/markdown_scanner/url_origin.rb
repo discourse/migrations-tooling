@@ -34,6 +34,8 @@ module Migrations
 
             host = match[:host]&.downcase
             if host
+              # URI parses a configured port as a number, including a zero-padded one.
+              host = host.sub(/:0+(?=[0-9]+\z)/, ":")
               case match[:scheme]&.downcase
               when "http"
                 host = host.delete_suffix(":80")
