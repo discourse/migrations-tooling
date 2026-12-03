@@ -7,54 +7,27 @@ module Migrations
         TOPIC_BATCH_SIZE = 1_000
 
         depends_on :posts
-        requires_shared_data :first_imported_topic_id
 
         def execute
           super
 
-          update_topic_statistics(
-            "posts.topic_id >= :first_imported_topic_id",
-            first_imported_topic_id: @first_imported_topic_id,
-          )
-          each_existing_topic_id_batch do |topic_ids|
-            update_topic_statistics("posts.topic_id IN (:topic_ids)", topic_ids:)
-          end
+          sql = "SELECT DISTINCT discourse_id FROM mapped.ids WHERE type = ?"
+          @intermediate_db
+            .enum_for(:query_column, sql, MappingType::TOPICS)
+            .each_slice(TOPIC_BATCH_SIZE) { |topic_ids| update_topic_statistics(topic_ids) }
         end
 
         private
 
-        def each_existing_topic_id_batch
-          last_topic_id = 0
-
-          loop do
-            topic_ids =
-              @intermediate_db.query_column(
-                <<~SQL,
-                  SELECT DISTINCT existing_id
-                  FROM topics
-                  WHERE existing_id > :last_topic_id
-                  ORDER BY existing_id
-                  LIMIT :topic_batch_size
-                SQL
-                last_topic_id:,
-                topic_batch_size: TOPIC_BATCH_SIZE,
-              )
-
-            break if topic_ids.empty?
-            yield topic_ids
-            last_topic_id = topic_ids.last
-          end
-        end
-
-        def update_topic_statistics(topic_filter, params)
-          DB.exec(<<~SQL, **params)
+        def update_topic_statistics(topic_ids)
+          DB.exec(<<~SQL, topic_ids:)
             WITH public_posts AS (
               SELECT posts.topic_id,
                      MAX(posts.post_number) AS highest_post_number,
                      COUNT(*) AS posts_count,
                      MAX(posts.created_at) AS last_posted_at
               FROM posts
-              WHERE (#{topic_filter})
+              WHERE posts.topic_id IN (:topic_ids)
                 AND posts.deleted_at IS NULL
                 AND #{Topic.public_post_types_sql}
               GROUP BY posts.topic_id
@@ -63,7 +36,7 @@ module Migrations
               SELECT posts.topic_id,
                      MAX(posts.post_number) AS highest_staff_post_number
               FROM posts
-              WHERE (#{topic_filter})
+              WHERE posts.topic_id IN (:topic_ids)
                 AND posts.deleted_at IS NULL
                 AND #{Topic.staff_post_types_sql}
               GROUP BY posts.topic_id
@@ -71,7 +44,7 @@ module Migrations
             last_posters AS (
               SELECT DISTINCT ON (posts.topic_id) posts.topic_id, posts.user_id
               FROM posts
-              WHERE (#{topic_filter})
+              WHERE posts.topic_id IN (:topic_ids)
                 AND posts.deleted_at IS NULL
                 AND NOT posts.hidden
                 AND #{Topic.public_post_types_sql}

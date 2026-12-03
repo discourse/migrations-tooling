@@ -216,12 +216,14 @@ module Migrations
                 MappedUpload.new(short_url(sha1, extension), url, nil)
               end
 
+            sql = "SELECT original_id AS id, markdown FROM mapped.upload_markdown"
             if @intermediate_db.attached?("files")
-              sql = "SELECT id, markdown FROM files.upload_results WHERE markdown IS NOT NULL"
-              @intermediate_db.query(sql) do |row|
-                upload = map[row[:id]]
-                upload.markdown = row[:markdown] if upload
-              end
+              sql +=
+                " UNION ALL SELECT id, markdown FROM files.upload_results WHERE markdown IS NOT NULL"
+            end
+            @intermediate_db.query(sql) do |row|
+              upload = map[row[:id]]
+              upload.markdown = row[:markdown] if upload
             end
 
             map

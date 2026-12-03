@@ -15,42 +15,34 @@ module Migrations
       TOPIC_BATCH_SIZE = 1_000
       private_constant :TOPIC_BATCH_SIZE
 
-      # `OR IGNORE` keeps the numbers assigned by an earlier run. New source rows
+      # Keep the numbers assigned by an earlier run. New source rows
       # are appended after both those assignments and destination posts.
       ASSIGN_SQL = <<~SQL
-        WITH mapped_highest AS (
-          SELECT topic_original_id,
-                 MAX(post_number) AS highest_post_number
-          FROM mapped.post_numbers
-          GROUP BY topic_original_id
+        WITH topic_mappings AS (
+          SELECT original_id, discourse_id FROM mapped.ids WHERE type = ?1
         ),
-        numbered AS (
-          SELECT posts.original_id,
-                 posts.topic_id,
-                 MAX(
-                   COALESCE(existing.highest_post_number, 0),
-                   COALESCE(mapped_highest.highest_post_number, 0)
-                 ) AS reserved_number,
-                 ROW_NUMBER() OVER (
-                   PARTITION BY posts.topic_id
-                   ORDER BY posts.post_number IS NULL,
-                            posts.post_number,
-                            posts.original_id
-                 ) AS sequence_number
-          FROM posts
-               LEFT JOIN existing_topic_post_numbers existing
-                 ON existing.topic_original_id = posts.topic_id
-               LEFT JOIN mapped_highest
-                 ON mapped_highest.topic_original_id = posts.topic_id
-               LEFT JOIN mapped.post_numbers assigned
-                 ON assigned.original_id = posts.original_id
-          WHERE assigned.original_id IS NULL
+        reservations AS (
+          SELECT m.discourse_id, n.post_number
+          FROM mapped.post_numbers n
+               JOIN topic_mappings m ON m.original_id = n.topic_original_id
+          UNION ALL
+          SELECT discourse_id, highest_post_number FROM existing_topic_post_numbers
+        ),
+        highest AS (
+          SELECT discourse_id, MAX(post_number) AS reserved_number
+          FROM reservations
+          GROUP BY discourse_id
         )
-        INSERT OR IGNORE INTO mapped.post_numbers (original_id, topic_original_id, post_number)
-        SELECT numbered.original_id,
-               numbered.topic_id,
-               numbered.reserved_number + numbered.sequence_number
-        FROM numbered
+        INSERT INTO mapped.post_numbers (original_id, topic_original_id, post_number)
+        SELECT p.original_id, p.topic_id,
+               COALESCE(h.reserved_number, 0) + ROW_NUMBER() OVER (
+                 PARTITION BY m.discourse_id
+                 ORDER BY p.post_number IS NULL, p.post_number, p.original_id
+               )
+        FROM posts p
+             JOIN topic_mappings m ON m.original_id = p.topic_id
+             LEFT JOIN highest h ON h.discourse_id = m.discourse_id
+        WHERE NOT EXISTS (SELECT 1 FROM mapped.post_numbers n WHERE n.original_id = p.original_id)
       SQL
       private_constant :ASSIGN_SQL
 
@@ -61,7 +53,7 @@ module Migrations
 
       def assign
         store_existing_topic_post_numbers
-        @intermediate_db.execute(ASSIGN_SQL)
+        @intermediate_db.execute(ASSIGN_SQL, MappingType::TOPICS)
 
         nil
       end
@@ -71,25 +63,20 @@ module Migrations
       def store_existing_topic_post_numbers
         @intermediate_db.execute(<<~SQL)
           CREATE TEMP TABLE IF NOT EXISTS existing_topic_post_numbers (
-            topic_original_id INTEGER PRIMARY KEY,
+            discourse_id INTEGER PRIMARY KEY,
             highest_post_number INTEGER NOT NULL
           )
         SQL
         @intermediate_db.execute("DELETE FROM existing_topic_post_numbers")
 
-        topic_mappings = @intermediate_db.query(<<~SQL, MappingType::TOPICS)
-              SELECT DISTINCT topics.original_id, mapped_topic.discourse_id
-              FROM topics
-                   JOIN mapped.ids mapped_topic
-                     ON mapped_topic.original_id = topics.original_id
-                        AND mapped_topic.type = ?
-                   JOIN posts ON posts.topic_id = topics.original_id
-              WHERE topics.existing_id IS NOT NULL
-            SQL
-        original_ids_by_discourse_id = topic_mappings.group_by { |row| row[:discourse_id] }
-
-        original_ids_by_discourse_id
-          .keys
+        sql = <<~SQL
+          SELECT DISTINCT m.discourse_id
+          FROM posts p
+               JOIN mapped.ids m ON m.original_id = p.topic_id AND m.type = ?
+          WHERE NOT EXISTS (SELECT 1 FROM mapped.post_numbers n WHERE n.original_id = p.original_id)
+        SQL
+        @intermediate_db
+          .enum_for(:query_column, sql, MappingType::TOPICS)
           .each_slice(TOPIC_BATCH_SIZE) do |discourse_ids|
             placeholders = discourse_ids.each_index.map { |index| "$#{index + 1}" }.join(", ")
             rows = @discourse_db.query_array(<<~SQL, *discourse_ids)
@@ -100,13 +87,10 @@ module Migrations
             SQL
 
             rows.each do |discourse_id, highest_post_number|
-              original_ids_by_discourse_id[discourse_id].each do |mapping|
-                @intermediate_db.insert(<<~SQL, [mapping[:original_id], highest_post_number])
-                  INSERT INTO existing_topic_post_numbers
-                         (topic_original_id, highest_post_number)
-                  VALUES (?, ?)
-                SQL
-              end
+              @intermediate_db.insert(<<~SQL, [discourse_id, highest_post_number])
+                INSERT INTO existing_topic_post_numbers (discourse_id, highest_post_number)
+                VALUES (?, ?)
+              SQL
             end
           end
       end

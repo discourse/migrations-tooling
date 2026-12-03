@@ -7,6 +7,8 @@ RSpec.describe Migrations::Importer::PostNumbering do
 
   let(:discourse_db) { instance_double(Migrations::Importer::DiscourseDB) }
 
+  before { allow(discourse_db).to receive(:query_array).and_return([]) }
+
   def create_post(original_id, topic_id:, post_number: nil, created_at: nil)
     Migrations::Database::IntermediateDB::Post.create(
       original_id:,
@@ -26,6 +28,7 @@ RSpec.describe Migrations::Importer::PostNumbering do
   end
 
   it "assigns contiguous numbers in source post number order" do
+    add_mapping(10, mapping_type::TOPICS, 100)
     create_post(1, topic_id: 10, post_number: 7)
     create_post(2, topic_id: 10, post_number: 1)
     create_post(3, topic_id: 10, post_number: 4)
@@ -36,6 +39,7 @@ RSpec.describe Migrations::Importer::PostNumbering do
   end
 
   it "sorts posts without a source number last" do
+    add_mapping(10, mapping_type::TOPICS, 100)
     create_post(1, topic_id: 10)
     create_post(2, topic_id: 10, post_number: 4)
 
@@ -45,6 +49,7 @@ RSpec.describe Migrations::Importer::PostNumbering do
   end
 
   it "uses the source ID to order duplicate source numbers" do
+    add_mapping(10, mapping_type::TOPICS, 100)
     create_post(2, topic_id: 10, post_number: 2)
     create_post(1, topic_id: 10, post_number: 2)
 
@@ -54,8 +59,10 @@ RSpec.describe Migrations::Importer::PostNumbering do
   end
 
   it "numbers each topic on its own" do
+    add_mapping(10, mapping_type::TOPICS, 100)
     create_post(1, topic_id: 10, post_number: 9)
     create_post(2, topic_id: 10)
+    add_mapping(20, mapping_type::TOPICS, 200)
     create_post(3, topic_id: 20)
 
     numbering.assign
@@ -75,6 +82,33 @@ RSpec.describe Migrations::Importer::PostNumbering do
     expect(post_numbers).to eq({ 1 => 6, 2 => 7 })
   end
 
+  it "shares destination numbers across source topics with text IDs, including on resume" do
+    %w[a b].each do |id|
+      create_topic(id, existing_id: 100)
+      add_mapping(id, mapping_type::TOPICS, 100)
+    end
+    allow(discourse_db).to receive(:query_array).and_return([[100, 5]])
+    create_post(1, topic_id: "a", post_number: 1)
+    create_post(2, topic_id: "b", post_number: 1)
+    numbering.assign
+
+    create_post(3, topic_id: "a", post_number: 2)
+    numbering.assign
+
+    expect(post_numbers).to eq({ 1 => 6, 2 => 7, 3 => 8 })
+  end
+
+  it "reserves numbers for orphan posts once their destination topic is known" do
+    create_post(1, topic_id: 10)
+    numbering.assign
+    expect(post_numbers).to be_empty
+
+    add_mapping(10, mapping_type::TOPICS, 100)
+    allow(discourse_db).to receive(:query_array).and_return([[100, 8]])
+    numbering.assign
+    expect(post_numbers).to eq({ 1 => 9 })
+  end
+
   it "starts at one for a newly created destination topic" do
     create_topic(10)
     add_mapping(10, mapping_type::TOPICS, 100)
@@ -86,6 +120,7 @@ RSpec.describe Migrations::Importer::PostNumbering do
   end
 
   it "stores the topic a number belongs to" do
+    add_mapping(10, mapping_type::TOPICS, 100)
     create_post(1, topic_id: 10, post_number: 3)
 
     numbering.assign
@@ -95,6 +130,7 @@ RSpec.describe Migrations::Importer::PostNumbering do
   end
 
   it "keeps the numbers of an earlier run" do
+    add_mapping(10, mapping_type::TOPICS, 100)
     create_post(1, topic_id: 10, created_at: 100)
     numbering.assign
 

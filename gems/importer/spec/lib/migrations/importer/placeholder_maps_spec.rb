@@ -187,6 +187,14 @@ RSpec.describe Migrations::Importer::PlaceholderMaps do
       expect(maps.upload_markdown("u2")).to be_nil
     end
 
+    it "uses inline upload markdown without a files database" do
+      add_mapping("u1", mapping_type::UPLOADS, 7)
+      intermediate_db.execute("DETACH DATABASE files")
+      intermediate_db.execute("INSERT INTO mapped.upload_markdown VALUES (?, ?)", "u1", "inline")
+
+      expect(maps.upload_markdown("u1")).to eq("inline")
+    end
+
     it "has no markdown without a files database" do
       add_mapping("u1", mapping_type::UPLOADS, 7)
       intermediate_db.execute("DETACH DATABASE files")

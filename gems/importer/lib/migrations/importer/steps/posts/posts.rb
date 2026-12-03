@@ -63,7 +63,7 @@ module Migrations
                  mapped_deleted_by_user.discourse_id   AS discourse_deleted_by_id,
                  mapped_locked_by_user.discourse_id    AS discourse_locked_by_id
           FROM posts
-               JOIN mapped.post_numbers post_numbers
+               LEFT JOIN mapped.post_numbers post_numbers
                  ON posts.original_id = post_numbers.original_id
                LEFT JOIN mapped.post_numbers reply_numbers
                  ON posts.reply_to_post_id = reply_numbers.original_id

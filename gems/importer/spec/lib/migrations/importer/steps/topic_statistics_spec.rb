@@ -10,7 +10,7 @@ RSpec.describe "Migrations::Importer::Steps::TopicStatistics", :rails do
   let(:shared_data) { Migrations::Importer::SharedData.new(discourse_db) }
   let(:existing_topic_id) { base_id + 1 }
   let(:second_existing_topic_id) { base_id + 2 }
-  let(:unrelated_topic_id) { base_id + 3 }
+  let(:unrelated_topic_id) { base_id + 6 }
   let(:new_topic_id) { base_id + 4 }
   let(:user_id) { base_id + 5 }
   let(:source_topic_id) { 500 }
@@ -84,7 +84,9 @@ RSpec.describe "Migrations::Importer::Steps::TopicStatistics", :rails do
       existing_id: second_existing_topic_id,
       title: "Another source topic",
     )
-    shared_data[:first_imported_topic_id] = new_topic_id
+    add_mapping(source_topic_id, mapping_type::TOPICS, existing_topic_id)
+    add_mapping(source_topic_id + 1, mapping_type::TOPICS, second_existing_topic_id)
+    add_mapping(source_topic_id + 2, mapping_type::TOPICS, new_topic_id)
 
     step =
       Migrations::Importer::Steps::TopicStatistics.new(
