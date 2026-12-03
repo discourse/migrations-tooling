@@ -16,3 +16,19 @@ end
 def remove_test_const(name)
   Object.send(:remove_const, name) # rubocop:disable Style/Send
 end
+
+# Fails the block with `Timeout::Error` after `seconds`. Unlike `Timeout.timeout`
+# it leaves no thread behind, so a later example can still start a fork server
+# (which refuses to fork while another thread runs).
+def with_deadline(seconds)
+  waiting = Thread.current
+  watchdog =
+    Thread.new do
+      sleep seconds
+      waiting.raise(Timeout::Error, "took longer than #{seconds} seconds")
+    end
+  yield
+ensure
+  watchdog&.kill
+  watchdog&.join
+end
