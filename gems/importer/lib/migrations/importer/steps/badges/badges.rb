@@ -13,12 +13,11 @@ module Migrations
             .to_set
             .freeze
 
-        depends_on :uploads
+        depends_on :uploads, :badge_groupings
         store_mapped_ids true
 
         requires_mapping :ids_by_name, "SELECT name, id FROM badges"
         requires_set :existing_ids, "SELECT id FROM badges"
-        requires_set :existing_badge_grouping_ids, "SELECT id FROM badge_groupings"
         requires_set :existing_badge_type_ids, "SELECT id FROM badge_types"
 
         column_names %i[
@@ -51,12 +50,14 @@ module Migrations
           WHERE mb.original_id IS NULL
         SQL
 
-        rows_query <<~SQL, MappingType::BADGES, MappingType::UPLOADS
+        rows_query <<~SQL, MappingType::BADGES, MappingType::UPLOADS, MappingType::BADGE_GROUPINGS
           SELECT b.*,
+                 mg.discourse_id AS resolved_grouping_id,
                  mup.discourse_id AS resolved_image_upload_id
           FROM badges b
                LEFT JOIN mapped.ids mb ON b.original_id = mb.original_id AND mb.type = ?1
                LEFT JOIN mapped.ids mup ON b.image_upload_id = mup.original_id AND mup.type = ?2
+               LEFT JOIN mapped.ids mg ON b.badge_grouping_id = mg.original_id AND mg.type = ?3
           WHERE mb.original_id IS NULL
           ORDER BY b.ROWID
         SQL
@@ -87,11 +88,7 @@ module Migrations
 
           row[:icon] = DEFAULT_ICON if row[:icon].blank?
           row[:trigger] = ensure_valid_trigger(row)
-          row[:badge_grouping_id] = ensure_valid_value(
-            value: row[:badge_grouping_id],
-            allowed_set: @existing_badge_grouping_ids,
-            default_value: BadgeGrouping::Other,
-          )
+          row[:badge_grouping_id] = row[:resolved_grouping_id] || BadgeGrouping::Other
           row[:badge_type_id] = ensure_valid_value(
             value: row[:badge_type_id],
             allowed_set: @existing_badge_type_ids,
@@ -105,7 +102,7 @@ module Migrations
         end
 
         def resolve_existing_id(existing_id)
-          if existing_id.match?(/\A\d+\z/)
+          if existing_id.to_s.match?(/\A\d+\z/)
             id = existing_id.to_i
             @existing_ids.include?(id) ? id : nil
           else
