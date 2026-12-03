@@ -36,21 +36,27 @@ module Migrations
 
       def initialize(path:, journal_mode: "wal", transaction_batch_size: TRANSACTION_BATCH_SIZE)
         @path = File.expand_path(path, Migrations.root_path)
-        @journal_mode = journal_mode
         @transaction_batch_size = transaction_batch_size
         @db = self.class.open_database(path:, journal_mode:)
         @statement_counter = 0
         @statement_cache = PreparedStatementCache.new(PREPARED_STATEMENT_CACHE_SIZE)
-
-        @fork_hooks = setup_fork_handling
+        # A process with an open connection must not fork.
+        ForkServer.track(self, "SQLite database #{@path}")
       end
 
       def close
-        close_connection(keep_path: false)
+        return if @db.nil?
 
-        before_hook, after_hook = @fork_hooks
-        ForkManager.remove_before_fork(before_hook)
-        ForkManager.remove_after_fork_parent(after_hook)
+        begin
+          commit_transaction
+        ensure
+          @statement_cache.clear
+          @db.close
+          ForkServer.untrack(self)
+          @path = nil
+          @db = nil
+          @statement_counter = 0
+        end
       end
 
       def closed?
@@ -136,29 +142,6 @@ module Migrations
 
       def quote_identifier(name)
         %("#{name.gsub('"', '""')}")
-      end
-
-      def close_connection(keep_path:)
-        return if @db.nil?
-
-        commit_transaction
-        @statement_cache.clear
-        @db.close
-
-        @path = nil unless keep_path
-        @db = nil
-        @statement_counter = 0
-      end
-
-      def setup_fork_handling
-        before_hook = ForkManager.before_fork { close_connection(keep_path: true) }
-
-        after_hook =
-          ForkManager.after_fork_parent do
-            @db = self.class.open_database(path: @path, journal_mode: @journal_mode) if @path
-          end
-
-        [before_hook, after_hook]
       end
     end
   end

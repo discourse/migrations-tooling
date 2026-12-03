@@ -16,8 +16,8 @@ module Migrations
     # Both roles run in the worker that processes the step (a forked process, or
     # the main process under `--no-fork`): the worker builds the source, reads its
     # slice of the rows, and feeds each one to a processor. For a partitioned step
-    # the parent also builds a source of its own, before forking, only to work out
-    # the chunk boundaries.
+    # the run process also builds a source of its own, before the workers start,
+    # to work out the chunk boundaries.
     #
     # The roles are separate objects, so a processor can't read source-side
     # state: such a call fails with a `NoMethodError`. That keeps `process`

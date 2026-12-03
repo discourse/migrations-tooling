@@ -89,6 +89,7 @@ RSpec.describe Migrations::Conversion::StepScheduler do
         step_factory: ->(_step_class) {},
         shard_manager: instance_double(Migrations::Conversion::ShardManager),
         writer: instance_double(Migrations::Database::Connection),
+        fork_server: instance_double(Migrations::ForkServer),
         budget:,
         max_parallel_steps:,
       )

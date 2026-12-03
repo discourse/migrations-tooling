@@ -4,7 +4,7 @@ module Migrations
   module Conversion
     # Runs the conversion steps concurrently and follows their dependency graph.
     # Each running step gets its own {StepCoordinator} on its own thread, which
-    # forks one worker that reads the step's source and writes its shard. This
+    # has the fork server start the step's workers. This
     # class only decides what may start: up to `budget` steps run at once (the
     # smaller of the fork budget and `--max-parallel-steps`), and a step starts
     # only once its dependencies are done.
@@ -18,7 +18,11 @@ module Migrations
 
       # @param step_classes [Array<Class<Step>>] every step in the run, in any order
       # @param reporter [MiniProgress::Reporter] shared by all steps to report progress
-      # @param step_factory [#call] builds a step from its class, `->(step_class) { step }`
+      # @param step_factory [#call] builds a step from its class, `->(step_class) { step }`,
+      #   for planning and for inline runs (workers use the fork server's copy)
+      # @param shared_args [#call, nil] a step's shared data for inline runs (see {StepJob})
+      # @param fork_server [ForkServer, nil] starts the steps' job processes; nil
+      #   runs each step inline, one at a time (`--no-fork`)
       # @param shard_manager [ShardManager] hands out the per-worker shard databases
       # @param writer [Database::Connection] the run DB connection the consolidator
       #   merges shards into (held directly, so an inline step swapping the
@@ -27,7 +31,6 @@ module Migrations
       # @param max_parallel_steps [Integer, nil] a lower cap on the fork budget from
       #   `--max-parallel-steps`; it caps concurrent worker forks, not steps (a
       #   partitioned step consumes several)
-      # @param no_fork [Boolean] run each step inline, one at a time (`--no-fork`)
       def initialize(
         step_classes:,
         reporter:,
@@ -36,14 +39,17 @@ module Migrations
         writer:,
         budget:,
         max_parallel_steps: nil,
-        no_fork: false
+        fork_server: nil,
+        shared_args: nil
       )
         @step_classes = step_classes
         @reporter = reporter
         @step_factory = step_factory
+        @shared_args = shared_args
         @shard_manager = shard_manager
         @writer = writer
-        @no_fork = no_fork
+        @fork_server = fork_server
+        @no_fork = fork_server.nil?
 
         @budget = [budget, max_parallel_steps].compact.min
         @budget = 1 if @budget < 1
@@ -53,7 +59,6 @@ module Migrations
 
         @mutex = Mutex.new
         @condition = ConditionVariable.new
-        @fork_mutex = Mutex.new
 
         @states = step_classes.to_h { |step_class| [step_class, :pending] }
         @available_forks = @budget
@@ -71,9 +76,7 @@ module Migrations
 
       def run
         started_at = monotonic_time
-        # Compact the heap before any fork so children share its pages copy-on-write.
-        Process.warmup
-        @consolidator = Consolidator.new(@shard_manager, @writer, @fork_mutex)
+        @consolidator = Consolidator.new(@shard_manager, @writer)
 
         begin
           @mutex.synchronize do
@@ -87,8 +90,8 @@ module Migrations
           # The wait loop can raise (Ctrl-C lands in `@condition.wait`) while the
           # coordinator threads and the consolidator still run; join and drain
           # them before `Base#run`'s ensure tears down the IntermediateDB and
-          # shards under them. Ctrl-C reaches the forked children too (same
-          # process group), so the join is quick; under --no-fork the inline step
+          # shards under them. Ctrl-C reaches the workers too (same process
+          # group), so the join is quick; under --no-fork the inline step
           # finishes first, which we accept — killing a thread mid-write is worse.
           begin
             @threads.each(&:join)
@@ -223,13 +226,13 @@ module Migrations
         StepCoordinator.new(
           step_class:,
           step_factory: @step_factory,
+          shared_args: @shared_args,
+          fork_server: @fork_server,
           reporter: @reporter,
-          fork_mutex: @fork_mutex,
           scheduler: self,
           shard_manager: @shard_manager,
           consolidator: @consolidator,
           fork_count:,
-          no_fork: @no_fork,
           plan:,
         )
       end

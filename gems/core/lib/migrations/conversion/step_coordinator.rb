@@ -2,26 +2,28 @@
 
 module Migrations
   module Conversion
-    # Runs one step on its own thread for the {StepScheduler}. It forks the step's
-    # workers: one for a normal step, several for a partitioned one (or none under
-    # `--no-fork`, where the single worker runs inline). Each worker builds the
-    # step, opens its own source, reads its rows, and writes them to its own shard.
+    # Runs one step on its own thread for the {StepScheduler}. The {ForkServer}
+    # starts a job process for the step ({StepJob}), which forks the workers of a
+    # partitioned step or runs a single worker itself. Under `--no-fork` the
+    # single worker runs inline. Each worker builds the step, opens its own
+    # source, reads its rows, and writes them to its own shard.
     #
-    # A partitioned step is split into many more chunks than forks. The forks claim
-    # them from a shared {ChunkQueue} as they go idle, so a fork with cheap chunks
-    # keeps pulling more and the slow ones don't drag out the end. The parent knows
-    # the step's total up front, so the workers only report their progress.
+    # A partitioned step is split into many more chunks than workers. The
+    # workers claim them from a shared {ChunkQueue} as they go idle, so a worker
+    # with cheap chunks keeps pulling more and the slow ones don't drag out the
+    # end. The coordinator knows the step's total up front, so the workers only
+    # report their progress.
     #
-    # Once the workers all exit cleanly, the parent hands the shards to the
-    # {Consolidator}, which merges them into the run database on a background
-    # thread, so the step doesn't wait for its own merge.
+    # Only when the job and every worker exited cleanly with complete output do
+    # the results reach the step's reducer and the shards the {Consolidator},
+    # which merges them into the run database on a background thread, so the
+    # step doesn't wait for its own merge.
     #
-    # The parent opens a source only briefly, to work out the plan (the total row
-    # count, plus the chunk boundaries for a partitioned step), and closes it before
-    # forking. After that only the workers touch the source, and only progress
-    # crosses the pipes. For a step that had to wait for forks, the scheduler
-    # computes the plan ahead of time ({StepScheduler#preplan}), overlapping the
-    # counting with the steps still holding the budget.
+    # The coordinator opens a source only briefly, to work out the plan (the
+    # total row count, plus the chunk boundaries for a partitioned step). For a
+    # step that had to wait for forks, the scheduler computes the plan ahead of
+    # time ({StepScheduler#preplan}), overlapping the counting with the steps
+    # still holding the budget.
     class StepCoordinator
       class WorkerCrashedError < StandardError
       end
@@ -34,7 +36,7 @@ module Migrations
       # The chunk boundaries and the step's total row count, from one source opened
       # only here. Boundaries are empty for an unpartitioned step (one worker reads
       # the whole source). The workers don't know the total once they start claiming
-      # chunks, so the parent counts it up front (`max_progress` with no chunk set
+      # chunks, so the coordinator counts it up front (`max_progress` with no chunk set
       # counts the whole source). Runs on the coordinator's thread — or, for a
       # fork-starved step, on the scheduler's planner thread while other steps run.
       #
@@ -54,15 +56,15 @@ module Migrations
       attr_reader :step_class
 
       # @param step_class [Class<Step>] the step this coordinator runs
-      # @param step_factory [#call] builds a step from its class, `->(step_class) { step }`;
-      #   called inside each worker so the source connection opens there
+      # @param step_factory [#call] builds a step from its class, `->(step_class) { step }`,
+      #   for planning (the source only) and for the inline worker
+      # @param shared_args [#call, nil] the step's shared data for the inline worker (see {StepJob})
+      # @param fork_server [ForkServer, nil] nil runs the single worker inline (`--no-fork`)
       # @param reporter [MiniProgress::Reporter] receives the step's progress and notices
-      # @param fork_mutex [Mutex] serialises forking across the run's coordinator threads
       # @param scheduler [StepScheduler] told about a step-level failure for the run summary
       # @param shard_manager [ShardManager] hands out and discards the per-worker shard DBs
       # @param consolidator [Consolidator] merges the finished shards in the background
-      # @param fork_count [Integer] how many workers to fork (1 for an unpartitioned step)
-      # @param no_fork [Boolean] run the single worker inline instead of forking (`--no-fork`)
+      # @param fork_count [Integer] how many workers to start (1 for an unpartitioned step)
       # @param plan [#value, nil] a precomputed `[boundaries, total]` plan the
       #   scheduler started while the step waited for forks (a Thread; `value`
       #   waits if the counting is still running and re-raises a planning failure
@@ -71,23 +73,23 @@ module Migrations
         step_class:,
         step_factory:,
         reporter:,
-        fork_mutex:,
         scheduler:,
         shard_manager:,
         consolidator:,
+        fork_server: nil,
+        shared_args: nil,
         fork_count: 1,
-        no_fork: false,
         plan: nil
       )
         @step_class = step_class
         @step_factory = step_factory
+        @shared_args = shared_args
+        @fork_server = fork_server
         @reporter = reporter
-        @fork_mutex = fork_mutex
         @scheduler = scheduler
         @shard_manager = shard_manager
         @consolidator = consolidator
         @fork_count = fork_count
-        @no_fork = no_fork
         @plan = plan
       end
 
@@ -123,55 +125,26 @@ module Migrations
       private
 
       def run_workers(shards)
-        return run_inline(shards) if @no_fork
+        return run_inline(shards) unless @fork_server
 
         boundaries, total = resolve_plan
         worker_count = boundaries.empty? ? 1 : [boundaries.size, @fork_count].min
         # Hand back any forks we won't use (fewer chunks than forks) right away.
         @scheduler.release_forks(@step_class, @fork_count - worker_count)
         @step_handle.report_concurrency(worker_count) if worker_count > 1
-
-        # Shards are just file copies; they hold no open descriptor, so creating
-        # them outside the fork mutex is safe.
         worker_count.times { shards << @shard_manager.create_shard }
 
-        pids = readers = nil
-        # No pipe writer FD may exist outside this mutex: coordinators fork
-        # concurrently, and a child forked by a sibling step inherits any open
-        # writer end and holds the pipe open — `drain` then never sees EOF (and a
-        # leaked chunk-queue writer keeps `claim` from ever returning nil) until
-        # that other step's child exits.
-        @fork_mutex.synchronize do
-          chunk_queue = ChunkQueue.filled(boundaries.size) unless boundaries.empty?
-          pipes = Array.new(worker_count) { IO.pipe }
-          ForkManager.with_batched_forks do
-            pids =
-              worker_count.times.map do |index|
-                ForkManager.fork do
-                  run_in_fork(pipes, index, shards[index], boundaries, chunk_queue)
-                end
-              end
-          end
-          chunk_queue&.close # only the workers claim from it now
-          pipes.each { |(_reader, writer)| writer.close }
-          readers = pipes.map(&:first)
-        rescue Exception
-          chunk_queue&.close
-          pipes&.flatten&.each { |pipe| pipe.close unless pipe.closed? }
-          raise
-        end
-
-        results = []
+        # Boundaries the source returns as Time, Date or BigDecimal cross as their
+        # `to_s`, the text the Postgres adapter's `chunk_filter` puts into its SQL anyway.
+        job = @fork_server.start_job(step: @step_class.name, shards:, boundaries:)
         begin
           @step_handle.with_progress(max_progress: total) do |progress|
-            drain(readers, progress, results, on_worker_done: method(:worker_finished))
+            results = drain(job, worker_count, progress)
             reduce_results(results, progress)
           end
         ensure
-          readers.each(&:close)
+          job.close
         end
-
-        await(pids)
       end
 
       def run_inline(shards)
@@ -181,7 +154,8 @@ module Migrations
         _boundaries, total = resolve_plan
         @step_handle.with_progress(max_progress: total) do |progress|
           channel = InlineProgressChannel.new(progress)
-          StepRunner.new(step: @step_factory.call(@step_class), shard_path:, channel:).run
+          step_job = StepJob.new(step_factory: @step_factory, shared_args: @shared_args)
+          StepRunner.new(step: step_job.build_step(@step_class), shard_path:, channel:).run
           reduce_results([channel.result].compact, progress)
         end
       end
@@ -196,89 +170,64 @@ module Migrations
         )
       end
 
-      def chunk_for(boundaries, index)
-        [boundaries[index], boundaries[index + 1]]
-      end
+      # Reads the job's output until it ends, then checks how the job and its
+      # workers exited.
+      # @return [Array] the workers' results
+      def drain(job, worker_count, progress)
+        results = {}
+        exits = {}
 
-      # A partitioned worker claims chunks off the shared queue; an unpartitioned one
-      # falls back to StepRunner's default (the whole source).
-      def run_in_fork(pipes, mine, shard_path, boundaries, chunk_queue)
-        close_other_pipes(pipes, mine)
-
-        read = chunk_queue ? { chunks: claim_chunks(chunk_queue, boundaries) } : {}
-        StepRunner.new(
-          step: @step_factory.call(@step_class),
-          shard_path:,
-          channel: PipeProgressChannel.new(pipes[mine][1]),
-          **read,
-        ).run
-      end
-
-      # A lazy stream of chunks pulled off the shared queue, one each time the worker
-      # asks for the next.
-      def claim_chunks(chunk_queue, boundaries)
-        Enumerator.new do |yielder|
-          while (index = chunk_queue.claim)
-            yielder << chunk_for(boundaries, index)
+        job.each do |message|
+          if message.is_a?(ForkServer::Job::WorkerExit)
+            worker_finished(worker_count - exits.size - 1)
+            exits[message.index] = message
+          else
+            consume(message, progress, results)
           end
         end
+        raise job.error if job.error
+        check_workers(job.status, worker_count, exits)
+        results.values
       end
 
-      def close_other_pipes(pipes, mine)
-        pipes.each_with_index do |(reader, writer), index|
-          reader.close
-          writer.close unless index == mine
+      def check_workers(job_status, worker_count, exits)
+        failures = []
+        if worker_count == 1 # the job ran it itself
+          failures << "worker 0 #{job_status}" if job_status != ForkServer::SUCCESS
+        else
+          worker_count.times do |index|
+            worker_exit = exits[index]
+            if worker_exit.nil?
+              failures << "worker #{index} without exit status"
+            elsif worker_exit.status != ForkServer::SUCCESS
+              failures << "worker #{index} #{worker_exit.status}"
+            elsif worker_exit.partial
+              failures << "worker #{index} ended in the middle of a line"
+            end
+          end
+          failures << "job #{job_status}" if job_status != ForkServer::SUCCESS
         end
-      end
-
-      # Reap every worker before raising, so a crash in one doesn't leave the
-      # others as zombies for the rest of the long-lived run.
-      def await(pids)
-        failed = []
-        pids.each do |pid|
-          _, status = Process.waitpid2(pid)
-          failed << status unless status.success?
-        end
-        return if failed.empty?
+        return if failures.empty?
 
         raise WorkerCrashedError,
-              "#{failed.size} worker(s) for #{@step_class.title} exited unexpectedly " \
-                "(#{failed.join("; ")}). Check the error output above for the cause."
-      end
-
-      # Reads the workers' messages from their pipes until they all close: progress
-      # into `progress`, each worker's one result (if any) into `results`.
-      # `on_worker_done` runs each time a pipe closes, with the number of workers
-      # still running.
-      def drain(readers, progress, results, on_worker_done: nil)
-        pending = readers.dup
-
-        until pending.empty?
-          ready, = IO.select(pending)
-          ready.each do |reader|
-            line = reader.gets
-            if line.nil?
-              pending.delete(reader)
-              on_worker_done&.call(pending.size)
-              next
-            end
-
-            consume(line, progress, results)
-          end
-        end
+              "#{@step_class.title} failed (#{failures.join("; ")}). " \
+                "Check the error output above for the cause."
       end
 
       # Consumes one pipe line. {PipeProgressChannel} owns the line format in both
       # directions; this side only dispatches on what it parsed.
       def consume(line, progress, results)
-        kind, *data = PipeProgressChannel.parse(line)
+        kind, index, *data = PipeProgressChannel.parse(line)
 
         case kind
         when :progress
           increment, warnings, errors = data
           progress.update(increment_by: increment, warning_count: warnings, error_count: errors)
         when :result
-          results << data.first
+          if results.key?(index)
+            raise WorkerCrashedError, "Worker #{index} of #{@step_class.title} sent two results"
+          end
+          results[index] = data.first
         end
       end
 
