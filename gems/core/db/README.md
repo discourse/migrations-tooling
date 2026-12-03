@@ -23,6 +23,7 @@ and check the result:
 ```sh
 bin/disco schema generate --db intermediate_db
 bin/disco schema generate --db files_db
+bin/disco check schema --db files_db
 bin/disco check
 ```
 
