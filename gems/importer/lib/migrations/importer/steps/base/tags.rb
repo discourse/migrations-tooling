@@ -82,7 +82,7 @@ module Migrations
             slug = Slug.for(cleaned_name, "")
             row[:slug] = slug.present? && @used_slugs.add?(slug.downcase) ? slug : ""
 
-            super
+            super.tap { |tag| @existing_tag_by_name[name_lower] = tag[:id] }
           end
         end
       end

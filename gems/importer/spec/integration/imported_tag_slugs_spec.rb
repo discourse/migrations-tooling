@@ -8,7 +8,7 @@ RSpec.describe "imported tag slugs", :rails do
     destination.query_array(<<~SQL).to_a
       INSERT INTO tags (name, slug, created_at, updated_at) VALUES ('older', 'already-used', now(), now())
     SQL
-    names = %w[café cafe already_used 123]
+    names = ["café", "cafe", "already_used", "123", "new tag", "new-tag"]
     names.each_with_index do |name, index|
       @source.execute(
         "INSERT INTO tags (original_id, name, slug) VALUES (?, ?, ?)",
@@ -28,6 +28,13 @@ RSpec.describe "imported tag slugs", :rails do
       "cafe" => "",
       "already_used" => "",
       "123" => "",
+      "new-tag" => "new-tag",
     )
+    core_id = destination.query_array("SELECT id FROM tags WHERE name = 'new-tag'").to_a.first
+    expect(
+      @source.query_array(
+        "SELECT discourse_id FROM mapped.ids WHERE original_id IN (5, 6) ORDER BY original_id",
+      ),
+    ).to eq([[core_id], [core_id]])
   end
 end
