@@ -86,9 +86,10 @@ RSpec.describe Migrations::Conversion::StepScheduler do
       described_class.new(
         step_classes:,
         reporter:,
-        step_factory: ->(_step_class) {},
+        step_job: instance_double(Migrations::Conversion::StepJob),
         shard_manager: instance_double(Migrations::Conversion::ShardManager),
         writer: instance_double(Migrations::Database::Connection),
+        fork_server: instance_double(Migrations::ForkServer, stop: nil),
         budget:,
         max_parallel_steps:,
       )

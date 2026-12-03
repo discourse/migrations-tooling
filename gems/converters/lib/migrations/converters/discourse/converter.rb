@@ -9,32 +9,22 @@ module Migrations
         # The markdown engine is built from core's sources.
         requires_discourse!
 
-        POSTS_ARGS_LOCK = Mutex.new
-        private_constant :POSTS_ARGS_LOCK
-
         # Steps run concurrently and a Postgres connection can't be shared, so each
-        # step gets its own adapter; the step's source closes it in its `cleanup`.
+        # worker gets its own adapter; the step's source closes it in its `cleanup`.
         def step_args(step_class)
-          source_db = Adapter::Postgres.new(settings[:source_db])
+          { source_db: Adapter::Postgres.new(settings[:source_db]) }
+        end
 
-          if step_class == Posts
-            { source_db:, **posts_args }
-          else
-            { source_db: }
-          end
+        # The Posts step's workers share the usernames, the markdown bundle and
+        # the site's settings, loaded once per run of the step.
+        def shared_step_args(step_class)
+          step_class == Posts ? load_posts_args : {}
         end
 
         private
 
-        # The Posts step shares this data across its calls. `step_args` is called
-        # from two scheduler threads and again in every worker, so cache the data
-        # to avoid loading all usernames from the source database for every call.
-        def posts_args
-          POSTS_ARGS_LOCK.synchronize { @posts_args ||= load_posts_args }
-        end
-
-        # Uses its own connection and closes it right away, so the workers
-        # don't inherit an idle one.
+        # Uses its own connection and closes it right away, because the step's
+        # job process forks the workers afterwards.
         def load_posts_args
           source_db = Adapter::Postgres.new(settings[:source_db])
 
@@ -60,8 +50,8 @@ module Migrations
             # can be.
             hashtag_names: markdown_config.hashtag_names,
             custom_emoji_names:,
-            # Plain data the workers inherit across the fork. The V8 context
-            # that runs it is created per worker in the step.
+            # Plain data the workers share. The V8 context that runs it is
+            # created per worker in the step.
             markdown_bundle: MarkdownEngine::Bundle.load_or_build,
             markdown_config:,
             internal_link_hosts:,

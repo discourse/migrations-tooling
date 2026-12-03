@@ -38,7 +38,7 @@ module Migrations
         ].freeze
         private_constant :DETAILS_HOST_LIMIT, :BATCH_SIZE, :SOURCE_COLUMNS
 
-        # Merges the workers' host lists into one log entry. Runs in the parent;
+        # Merges the workers' host lists into one log entry. Runs in the run process;
         # `results` are the workers' `result` values after their trip through JSON.
         def self.combine_results(results, tracker)
           hosts = results.flatten.uniq.sort
@@ -112,7 +112,7 @@ module Migrations
                         :internal_link_base_prefix
 
           def setup
-            # Only collected here. `result` sends the list to the parent, which
+            # Only collected here. `result` sends the list to the run process, which
             # merges all workers' lists in `combine_results`.
             @foreign_hosts = Set.new
 
@@ -121,7 +121,7 @@ module Migrations
             @embeds = EmbedBuffer.new(owner_type: Enums::EmbedOwner::POST)
 
             # A V8 isolate doesn't survive a fork, so the context is built in the
-            # worker from the bundle the parent loaded.
+            # worker from the bundle the step's job process loaded.
             @markdown_engine =
               MarkdownEngine::Context.new(bundle: markdown_bundle, config: markdown_config)
 

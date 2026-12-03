@@ -17,8 +17,8 @@ module Migrations
       # Cached on disk keyed by a digest of every input. On a cache miss the
       # build runs in a SUBPROCESS that writes the cache and exits, because
       # transpiling the plugin features boots `AssetProcessor`'s own V8 and V8
-      # initialized multithreaded is not fork-safe — the converter parent forks
-      # workers, so it must never hold V8 state, nor the Rails/Discourse
+      # initialized multithreaded is not fork-safe — the fork server and the
+      # step's job process fork workers, so they must never hold V8 state, nor the Rails/Discourse
       # stand-ins the host build code needs ({HostShims}). A warm cache needs
       # neither node nor pnpm.
       class Bundle

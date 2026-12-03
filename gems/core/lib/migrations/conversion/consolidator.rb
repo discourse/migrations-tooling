@@ -9,19 +9,15 @@ module Migrations
     # overlaps the steps that come after it.
     #
     # It writes straight to the run DB `Connection` — the only thing that touches
-    # it, since steps write to their own shards. That connection closes and
-    # reopens around every worker fork (Extralite isn't thread-safe, and a child
-    # must not inherit an open handle), so a merge takes `fork_mutex` to serialize
-    # against forking: a merge can't run while the connection is closed for a fork,
-    # and a fork waits for an in-flight merge.
+    # it, since steps write to their own shards. Extralite isn't thread-safe, so a
+    # merge and a step's reducer ({#with_writer}) take turns on one mutex.
     class Consolidator
       # @param shard_manager [ShardManager] used to discard each shard once merged
       # @param connection [Database::Connection] the run DB connection merges write to
-      # @param fork_mutex [Mutex] serializes merges against worker forks (see above)
-      def initialize(shard_manager, connection, fork_mutex)
+      def initialize(shard_manager, connection)
         @shard_manager = shard_manager
         @connection = connection
-        @fork_mutex = fork_mutex
+        @writer_mutex = Mutex.new
         @queue = Thread::Queue.new
         @errors = []
         @thread = Thread.new { run }
@@ -35,13 +31,13 @@ module Migrations
         @queue << shards
       end
 
-      # Runs a block as the run DB's single writer: takes the same `fork_mutex` a
-      # merge does (so it can't overlap a background merge or a worker fork) and
+      # Runs a block as the run DB's single writer: takes the same mutex a merge
+      # does (so it can't overlap a background merge) and
       # points IntermediateDB at the run DB connection for the block. A coordinator
       # uses this to write a step's reduced log entries once its workers finish.
       # @return the block's value
       def with_writer(&block)
-        @fork_mutex.synchronize { Database::IntermediateDB.with_connection(@connection, &block) }
+        @writer_mutex.synchronize { Database::IntermediateDB.with_connection(@connection, &block) }
       end
 
       # Waits for every enqueued shard to be merged, then returns the merge errors.
@@ -62,7 +58,7 @@ module Migrations
       end
 
       def merge(shard_path)
-        @fork_mutex.synchronize do
+        @writer_mutex.synchronize do
           @connection.merge_database(shard_path, tables: mergeable_tables, dedupe_tables:)
         end
       rescue StandardError => e

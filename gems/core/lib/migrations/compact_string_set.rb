@@ -5,8 +5,8 @@ module Migrations
   # tag names) whose bulk lives in malloc'd buffers the GC never writes into, so
   # it stays copy-on-write-stable across forks.
   #
-  # A step's args are built after the scheduler's one-time `Process.warmup`, so
-  # their objects are still young when the step's workers fork. Ruby's
+  # A step's shared data is loaded in its job process right before the workers
+  # fork, so its objects are still young then. Ruby's
   # generational GC then stamps age bits into every live object's slot during
   # the children's early GC cycles, and that write privatizes the copy-on-write
   # page the slot sits on. A `Set` of a million usernames is a million such
