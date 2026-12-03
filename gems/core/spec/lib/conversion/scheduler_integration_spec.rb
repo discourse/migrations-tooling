@@ -1,44 +1,9 @@
 # frozen_string_literal: true
 
 require "extralite"
-require "timeout"
 
 RSpec.describe Migrations::Conversion::StepScheduler, :integration do
-  around do |example|
-    Dir.mktmpdir do |storage_path|
-      @db_path = File.join(storage_path, "intermediate.db")
-      migrations_path = File.join(storage_path, "migrations")
-      FileUtils.mkdir_p(migrations_path)
-      File.write(File.join(migrations_path, "001-schema.sql"), <<~SQL)
-        CREATE TABLE topics (id INTEGER);
-        CREATE TABLE users (id INTEGER);
-        CREATE TABLE notes (id INTEGER, body TEXT NOT NULL);
-        CREATE TABLE keyed (id INTEGER PRIMARY KEY, label TEXT);
-        CREATE TABLE log_entries (created_at TEXT, type INTEGER, message TEXT, exception TEXT, details TEXT);
-      SQL
-      Migrations::Database.migrate(@db_path, migrations_path:)
-
-      # The shard template is migrated fresh from the same schema (no data), so
-      # shards stay empty even when the run DB already has rows.
-      @shard_manager =
-        Migrations::Conversion::ShardManager.new(canonical_path: @db_path, migrations_path:)
-      @writer = Migrations::Database::Connection.new(path: @db_path)
-      Migrations::Database::IntermediateDB.setup(@writer)
-      begin
-        example.run
-      ensure
-        Migrations::Database::IntermediateDB.close
-        @shard_manager.cleanup
-      end
-    end
-  end
-
-  def rows(table)
-    db = Extralite::Database.new(@db_path)
-    db.query_splat("SELECT id FROM #{table} ORDER BY id")
-  ensure
-    db.close if db
-  end
+  include_context "with a conversion run"
 
   def log_entry_count
     db = Extralite::Database.new(@db_path)
@@ -151,14 +116,12 @@ RSpec.describe Migrations::Conversion::StepScheduler, :integration do
     reporter = MiniProgress::Factory.build(titles: step_classes.map(&:title))
 
     expect do
-      Migrations::Conversion::StepScheduler.new(
+      run_scheduler(
         step_classes:,
         budget: 2,
         reporter:,
         step_factory: ->(step_class) { step_class.new },
-        shard_manager: @shard_manager,
-        writer: @writer,
-      ).run
+      )
     ensure
       reporter&.close
     end.to output(/Converting topics/).to_stdout_from_any_process
@@ -222,23 +185,26 @@ RSpec.describe Migrations::Conversion::StepScheduler, :integration do
 
     step_classes = [TempIntegrationSteps::Topics]
     reporter = MiniProgress::Factory.build(titles: step_classes.map(&:title))
-    allow(Migrations::Conversion::ChunkQueue).to receive(:filled).and_call_original
+    plans = []
+    allow(Migrations::Conversion::StepCoordinator).to receive(
+      :compute_plan,
+    ).and_wrap_original do |original, **args|
+      original.call(**args).tap { |plan| plans << plan }
+    end
 
-    Migrations::Conversion::StepScheduler.new(
+    run_scheduler(
       step_classes:,
       budget: 4,
       reporter:,
       step_factory: ->(step_class) { step_class.new },
-      shard_manager: @shard_manager,
-      writer: @writer,
-    ).run
+    )
     reporter.close
 
     Migrations::Database::IntermediateDB.close
 
     # 3 forks (budget − 1), each over-partitioned into CHUNKS_PER_FORK chunks.
     chunks = 3 * Migrations::Conversion::StepCoordinator::CHUNKS_PER_FORK
-    expect(Migrations::Conversion::ChunkQueue).to have_received(:filled).with(chunks)
+    expect(plans.map { |boundaries, _total| boundaries.size }).to eq([chunks])
     expect(rows("topics")).to eq((0..59).to_a)
   ensure
     remove_test_const("TempIntegrationSteps")
@@ -296,14 +262,12 @@ RSpec.describe Migrations::Conversion::StepScheduler, :integration do
     step_classes = [TempIntegrationSteps::Topics]
     reporter = MiniProgress::Factory.build(titles: step_classes.map(&:title))
 
-    Migrations::Conversion::StepScheduler.new(
+    run_scheduler(
       step_classes:,
       budget: 4,
       reporter:,
       step_factory: ->(step_class) { step_class.new },
-      shard_manager: @shard_manager,
-      writer: @writer,
-    ).run
+    )
     reporter.close
 
     Migrations::Database::IntermediateDB.close
@@ -353,14 +317,12 @@ RSpec.describe Migrations::Conversion::StepScheduler, :integration do
     step_classes = [TempIntegrationSteps::Topics]
     reporter = MiniProgress::Factory.build(titles: step_classes.map(&:title))
 
-    Migrations::Conversion::StepScheduler.new(
+    run_scheduler(
       step_classes:,
       budget: 4,
       reporter:,
       step_factory: ->(step_class) { step_class.new },
-      shard_manager: @shard_manager,
-      writer: @writer,
-    ).run
+    )
     reporter.close
 
     Migrations::Database::IntermediateDB.close
@@ -419,22 +381,20 @@ RSpec.describe Migrations::Conversion::StepScheduler, :integration do
     step_classes = [TempIntegrationSteps::Topics]
     reporter = MiniProgress::Factory.build(titles: step_classes.map(&:title))
 
-    allow(Migrations::ForkManager).to receive(:fork).and_call_original
+    allow(Migrations::ForkServer).to receive(:fork).and_call_original
 
-    Migrations::Conversion::StepScheduler.new(
+    run_scheduler(
       step_classes:,
       budget: 4,
       reporter:,
       step_factory: ->(step_class) { step_class.new },
-      shard_manager: @shard_manager,
-      writer: @writer,
       no_fork: true,
-    ).run
+    )
     reporter.close
 
     Migrations::Database::IntermediateDB.close
 
-    expect(Migrations::ForkManager).not_to have_received(:fork)
+    expect(Migrations::ForkServer).not_to have_received(:fork)
     expect(rows("topics")).to eq((0..19).to_a)
   ensure
     remove_test_const("TempIntegrationSteps")
@@ -492,14 +452,12 @@ RSpec.describe Migrations::Conversion::StepScheduler, :integration do
 
     run =
       lambda do
-        Migrations::Conversion::StepScheduler.new(
+        run_scheduler(
           step_classes:,
           budget: 2,
           reporter:,
           step_factory: ->(step_class) { step_class.new },
-          shard_manager: @shard_manager,
-          writer: @writer,
-        ).run
+        )
       ensure
         reporter&.close
       end
@@ -568,20 +526,17 @@ RSpec.describe Migrations::Conversion::StepScheduler, :integration do
 
     run =
       lambda do
-        Migrations::Conversion::StepScheduler.new(
+        run_scheduler(
           step_classes:,
           budget: 2,
           reporter:,
           step_factory: ->(step_class) { step_class.new },
-          shard_manager: @shard_manager,
-          writer: @writer,
-        ).run
+        )
       ensure
         reporter&.close
       end
 
-    # `Timeout` turns a hanging run into a failed example instead of a stuck suite.
-    expect { Timeout.timeout(30) { run.call } }.to raise_error(Migrations::Conversion::ConvertError)
+    expect { run.call }.to raise_error(Migrations::Conversion::ConvertError)
 
     Migrations::Database::IntermediateDB.close
 
@@ -592,25 +547,30 @@ RSpec.describe Migrations::Conversion::StepScheduler, :integration do
     remove_test_const("TempIntegrationSteps")
   end
 
-  it "closes the worker pipes when starting the workers fails" do
+  it "kills the started workers and fails the step with the error when a later fork fails" do
+    pid_dir = Dir.mktmpdir
     Object.const_set(
       "TempIntegrationSteps",
       Module.new do
         const_set(
-          "Users",
+          "Topics",
           Class.new(Migrations::Conversion::Step) do
             source do
+              partition_by :id, from: "topics"
+
+              def partition_boundaries(count)
+                (0...count).to_a
+              end
+
               def items
-                Array.new(10) { |index| { id: index } }
+                [{ id: chunk.first }]
               end
             end
 
             processor do
-              def process(item)
-                Migrations::Database::IntermediateDB.insert(
-                  "INSERT INTO users (id) VALUES (?)",
-                  item[:id],
-                )
+              # The first worker waits until it is stopped.
+              def setup
+                sleep
               end
             end
           end,
@@ -618,35 +578,36 @@ RSpec.describe Migrations::Conversion::StepScheduler, :integration do
       end,
     )
 
-    step_classes = [TempIntegrationSteps::Users]
+    step_classes = [TempIntegrationSteps::Topics]
     reporter = MiniProgress::Factory.build(titles: step_classes.map(&:title))
-    open_pipes = -> do
-      Dir["/proc/self/fd/*"].count do |fd|
-        begin
-          File.readlink(fd).start_with?("pipe:")
-        rescue StandardError
-          false
-        end
-      end
+    open_descriptors = -> { Dir.children("/proc/self/fd").size if File.directory?("/proc/self/fd") }
+    descriptors_before = open_descriptors.call
+
+    # The run forks the server and the server forks the job, once each; the job's
+    # second fork is its second worker. Every process that started is recorded.
+    forks = Hash.new(0)
+    allow(Process).to receive(:fork).and_wrap_original do |original, &block|
+      forks[Process.pid] += 1
+      raise Errno::EAGAIN if forks[Process.pid] == 2
+      original.call(&block).tap { |pid| File.write(File.join(pid_dir, pid.to_s), "") }
     end
-    pipes_before = open_pipes.call
-    allow(Migrations::ForkManager).to receive(:fork).and_raise(Errno::EAGAIN)
 
     expect do
-      Timeout.timeout(30) do
-        Migrations::Conversion::StepScheduler.new(
-          step_classes:,
-          budget: 2,
-          reporter:,
-          step_factory: ->(step_class) { step_class.new },
-          shard_manager: @shard_manager,
-          writer: @writer,
-        ).run
-      end
-    end.to raise_error(Migrations::Conversion::ConvertError)
+      run_scheduler(
+        step_classes:,
+        budget: 4,
+        reporter:,
+        step_factory: ->(step_class) { step_class.new },
+      )
+    end.to raise_error(Migrations::Conversion::ConvertError, /Errno::EAGAIN/)
 
-    expect(open_pipes.call).to eq(pipes_before)
+    # The server, the job and the first worker, all gone.
+    started = Dir.children(pid_dir).map(&:to_i)
+    expect(started.size).to eq(3)
+    started.each { |pid| expect { Process.kill(0, pid) }.to raise_error(Errno::ESRCH) }
+    expect(open_descriptors.call).to eq(descriptors_before)
   ensure
+    FileUtils.rm_rf(pid_dir)
     reporter&.close
     remove_test_const("TempIntegrationSteps")
   end
@@ -657,14 +618,12 @@ RSpec.describe Migrations::Conversion::StepScheduler, :integration do
   def run_keyed_step
     step_classes = [TempIntegrationSteps::Keyed]
     reporter = MiniProgress::Factory.build(titles: step_classes.map(&:title))
-    Migrations::Conversion::StepScheduler.new(
+    run_scheduler(
       step_classes:,
       budget: 2,
       reporter:,
       step_factory: ->(step_class) { step_class.new },
-      shard_manager: @shard_manager,
-      writer: @writer,
-    ).run
+    )
   ensure
     reporter&.close
   end
@@ -812,14 +771,12 @@ RSpec.describe Migrations::Conversion::StepScheduler, :integration do
     step_classes = [TempIntegrationSteps::Topics]
     reporter = recording_reporter_class.new
 
-    Migrations::Conversion::StepScheduler.new(
+    run_scheduler(
       step_classes:,
       budget: 4,
       reporter:,
       step_factory: ->(step_class) { step_class.new },
-      shard_manager: @shard_manager,
-      writer: @writer,
-    ).run
+    )
 
     Migrations::Database::IntermediateDB.close
 
@@ -896,14 +853,12 @@ RSpec.describe Migrations::Conversion::StepScheduler, :integration do
     step_classes = [TempIntegrationSteps::WithResult, TempIntegrationSteps::Empty]
     reporter = MiniProgress::Factory.build(titles: step_classes.map(&:title))
 
-    Migrations::Conversion::StepScheduler.new(
+    run_scheduler(
       step_classes:,
       budget: 2,
       reporter:,
       step_factory: ->(step_class) { step_class.new },
-      shard_manager: @shard_manager,
-      writer: @writer,
-    ).run
+    )
     reporter.close
 
     Migrations::Database::IntermediateDB.close
@@ -946,14 +901,12 @@ RSpec.describe Migrations::Conversion::StepScheduler, :integration do
     step_classes = [TempIntegrationSteps::Topics]
     reporter = MiniProgress::Factory.build(titles: step_classes.map(&:title))
 
-    Migrations::Conversion::StepScheduler.new(
+    run_scheduler(
       step_classes:,
       budget: 2,
       reporter:,
       step_factory: ->(step_class) { step_class.new },
-      shard_manager: @shard_manager,
-      writer: @writer,
-    ).run
+    )
     reporter.close
 
     Migrations::Database::IntermediateDB.close
@@ -1006,21 +959,19 @@ RSpec.describe Migrations::Conversion::StepScheduler, :integration do
     step_classes = [TempIntegrationSteps::Topics]
     reporter = recording_reporter_class.new
 
-    allow(Migrations::ForkManager).to receive(:fork).and_call_original
+    allow(Migrations::ForkServer).to receive(:fork).and_call_original
 
-    Migrations::Conversion::StepScheduler.new(
+    run_scheduler(
       step_classes:,
       budget: 4,
       reporter:,
       step_factory: ->(step_class) { step_class.new },
-      shard_manager: @shard_manager,
-      writer: @writer,
       no_fork: true,
-    ).run
+    )
 
     Migrations::Database::IntermediateDB.close
 
-    expect(Migrations::ForkManager).not_to have_received(:fork)
+    expect(Migrations::ForkServer).not_to have_received(:fork)
     expect(rows("topics")).to eq([1, 2, 3])
     expect(log_messages).to eq(["total=3"])
     expect(reporter.warnings_by_title["Topics"]).to eq(1)
@@ -1086,14 +1037,12 @@ RSpec.describe Migrations::Conversion::StepScheduler, :integration do
     step_classes = [TempIntegrationSteps::First, TempIntegrationSteps::Second]
     reporter = MiniProgress::Factory.build(titles: step_classes.map(&:title))
 
-    Migrations::Conversion::StepScheduler.new(
+    run_scheduler(
       step_classes:,
       budget: 1, # Second must wait for First's fork — the preplan window
       reporter:,
       step_factory:,
-      shard_manager: @shard_manager,
-      writer: @writer,
-    ).run
+    )
     reporter.close
 
     Migrations::Database::IntermediateDB.close
@@ -1165,19 +1114,12 @@ RSpec.describe Migrations::Conversion::StepScheduler, :integration do
 
     run =
       lambda do
-        Migrations::Conversion::StepScheduler.new(
-          step_classes:,
-          budget: 1,
-          reporter:,
-          step_factory:,
-          shard_manager: @shard_manager,
-          writer: @writer,
-        ).run
+        run_scheduler(step_classes:, budget: 1, reporter:, step_factory:)
       ensure
         reporter&.close
       end
 
-    expect { Timeout.timeout(30) { run.call } }.to raise_error(Migrations::Conversion::ConvertError)
+    expect { run.call }.to raise_error(Migrations::Conversion::ConvertError)
 
     Migrations::Database::IntermediateDB.close
 

@@ -8,25 +8,18 @@ module Migrations
       class Postgres
         include Conversion::PartitionSource
 
-        class DiscardedError < StandardError
-        end
-
         def initialize(settings)
-          # Hook registration and connect are one unit; see ForkManager.synchronize.
-          ForkManager.synchronize do
-            @fork_hook = ForkManager.after_fork_child { discard! }
-
-            begin
-              @connection = PG::Connection.new(settings)
-              @connection.type_map_for_results = PG::BasicTypeMapForResults.new(@connection)
-              @connection.field_name_type = :symbol
-              configure_connection
-            rescue StandardError
-              ForkManager.remove_after_fork_child(@fork_hook)
-              @fork_hook = nil
-              raise
-            end
+          @connection = PG::Connection.new(settings)
+          begin
+            @connection.type_map_for_results = PG::BasicTypeMapForResults.new(@connection)
+            @connection.field_name_type = :symbol
+            configure_connection
+          rescue StandardError
+            @connection.finish
+            raise
           end
+          # A process with an open connection must not fork.
+          ForkServer.track(self, "PostgreSQL database #{@connection.db}")
         end
 
         def exec(sql)
@@ -126,31 +119,9 @@ module Migrations
 
         def close
           @connection.finish if @connection && !@connection.finished?
+        ensure
           @connection = nil
-
-          if @fork_hook
-            ForkManager.remove_after_fork_child(@fork_hook)
-            @fork_hook = nil
-          end
-        end
-
-        # Forked worker processes inherit the connection's socket. When such a
-        # process exits, the pg gem's cleanup sends a libpq Terminate message
-        # over that socket and the server closes the session — including for
-        # the main process, which still uses it. Redirecting the inherited
-        # file descriptor to /dev/null makes the cleanup harmless; calling
-        # `#finish` or `#close` instead would send the very message this
-        # needs to suppress.
-        def discard!
-          begin
-            @connection&.socket_io&.reopen(IO::NULL)
-          rescue StandardError
-            # When there's no usable socket (already closed, failed connection,
-            # older pg gem), there's also nothing the cleanup could corrupt.
-          end
-
-          @connection = nil
-          @discarded = true
+          ForkServer.untrack(self)
         end
 
         def encode_array(array)
@@ -199,16 +170,7 @@ module Migrations
           value.is_a?(Numeric) ? value.to_s : "'#{escape_string(value.to_s)}'"
         end
 
-        def connection
-          if @discarded
-            raise DiscardedError,
-                  "The source DB connection was discarded in this worker process. " \
-                    "Only sources may query the source DB; processors must work " \
-                    "with the items they receive."
-          end
-
-          @connection
-        end
+        attr_reader :connection
 
         def configure_connection
           @connection.exec("SET client_min_messages TO WARNING")

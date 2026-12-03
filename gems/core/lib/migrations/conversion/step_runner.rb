@@ -20,7 +20,7 @@ module Migrations
       # are given.
       WHOLE_SOURCE = [[nil, nil]].freeze
 
-      # The parent owns the step's total, so no worker reports its own here; it just
+      # The coordinator owns the step's total, so no worker reports its own here; it just
       # reads the chunks it's handed and reports progress.
       #
       # @param step [Step] the step to run; its source and processor are built here
@@ -140,7 +140,7 @@ module Migrations
       end
 
       # The worker's one map/reduce message: the processor's accumulated result,
-      # sent to the parent over the same channel as progress. For nil, nothing
+      # sent to the coordinator over the same channel as progress. For nil, nothing
       # is sent.
       def report_result(processor)
         result = processor.result
