@@ -3,14 +3,16 @@
 
 require_relative "../disco/environment"
 
+MigrationsTooling.loaded_through(__FILE__)
 discourse_root = MigrationsTooling.discourse_root
 
 if discourse_root
+  # Core's launcher keeps a Gemfile the calling shell already selected, and
+  # booting Rails needs core's bundle, which activates the plugin's gems.
+  ENV["BUNDLE_GEMFILE"] = File.join(discourse_root, "Gemfile")
   core_launcher = File.join(discourse_root, "script", "disco")
   exec(core_launcher, *ARGV) if File.exist?(core_launcher)
 
-  # Booting Rails sets up core's bundle, which activates the plugin's gems.
-  ENV["BUNDLE_GEMFILE"] = File.join(discourse_root, "Gemfile")
   ENV["DISCOURSE_DEV_ALLOW_HTTPS"] = "1" # suppress warning
   # Discourse resolves some paths relative to the working directory.
   Dir.chdir(discourse_root)
