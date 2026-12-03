@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "open3"
+
 RSpec.describe MigrationsTooling do
   around do |example|
     Dir.mktmpdir do |root|
@@ -33,6 +35,26 @@ RSpec.describe MigrationsTooling do
     expect(described_class.discourse_root).to eq(@root)
   ensure
     $PROGRAM_NAME = original
+  end
+
+  it "hands the linked launcher the host Gemfile even when Bundler selected the plugin" do
+    FileUtils.mkdir_p(File.join(@root, "script"))
+    launcher = File.join(@root, "script/disco")
+    File.write(launcher, "#!/bin/sh\nprintenv BUNDLE_GEMFILE\n")
+    File.chmod(0o755, launcher)
+    output, status =
+      Open3.capture2e(
+        {
+          "BUNDLE_GEMFILE" => File.join(described_class::PLUGIN_ROOT, "Gemfile"),
+          "DISCO_STANDALONE" => nil,
+          "DISCOURSE_ROOT" => nil,
+        },
+        RbConfig.ruby,
+        File.join(@link, "bin/disco"),
+      )
+
+    expect(status).to be_success, output
+    expect(output.chomp).to eq(File.join(@root, "Gemfile"))
   end
 
   it "lets standalone mode override the explicit host" do
