@@ -96,6 +96,7 @@ module Migrations
           table_name,
           column_names,
           fetch_rows,
+          on_failed_row: ->(row, error) { report_failed_row(row, error) },
         ) do |inserted_rows, skipped_rows|
           after_commit_of_inserted_rows(inserted_rows) if inserted_rows.any?
           after_commit_of_skipped_rows(skipped_rows) if skipped_rows.any?
@@ -106,24 +107,32 @@ module Migrations
       end
 
       def fetch_rows
+        return enum_for(__method__) unless block_given?
+
         skip_row_marker = DiscourseDB::SKIP_ROW_MARKER
+        query, parameters = self.class.rows_query
 
-        Enumerator.new do |enumerator|
-          query, parameters = self.class.rows_query
-
-          @intermediate_db.query(query, *parameters) do |row|
-            if (transformed_row = transform_row(row))
-              enumerator << transformed_row
-              @stats.reset
-            else
-              row[skip_row_marker] = true
-              enumerator << row
-              @stats.reset(skip_count: 1)
-            end
-
-            update_progressbar
+        @intermediate_db.query(query, *parameters) do |row|
+          if (transformed_row = transform_row(row))
+            yield transformed_row
+            @stats.reset
+          else
+            row[skip_row_marker] = true
+            yield row
+            @stats.reset(skip_count: 1)
           end
+
+          update_progressbar
         end
+      end
+
+      def report_failed_row(row, error)
+        identifier =
+          row[:original_id] ? "original_id #{row[:original_id]}" : row.inspect.truncate(100)
+        notice("Failed to insert row (#{identifier}): #{error.message.lines.first.strip}")
+
+        @stats.reset(error_count: 1)
+        update_progressbar(increment_by: 0)
       end
 
       def after_commit_of_inserted_rows(rows)
@@ -142,8 +151,17 @@ module Migrations
       def after_commit_of_skipped_rows(rows)
         return unless self.class.store_mapped_ids?
 
+        # A deduplicated source can borrow the ID of an earlier row before COPY
+        # runs. If that row was quarantined, leave its aliases for the next run.
+        ids = rows.filter_map { |row| row[:id] if row[:original_id] }.uniq
+        return if ids.empty?
+
+        table = self.class.table_name || self.class.name.demodulize.underscore
+        params = ids.each_index.map { |i| "$#{i + 1}" }.join(", ")
+        existing =
+          @discourse_db.query_array("SELECT id FROM #{table} WHERE id IN (#{params})", *ids).to_set
         rows.each do |row|
-          if row[:id] && row[:original_id]
+          if row[:original_id] && existing.include?(row[:id])
             @intermediate_db.insert(
               INSERT_MAPPED_IDS_SQL,
               [row[:original_id], @mapping_type, row[:id]],

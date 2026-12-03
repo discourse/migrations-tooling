@@ -33,16 +33,9 @@ module Migrations
           connection.exec(sql)
         end
 
+        # The rows hold the connection until they are read to the end or closed.
         def query(sql, *params)
-          connection.send_query_params(sql, params)
-          connection.set_single_row_mode
-
-          Enumerator.new do |y|
-            while (result = connection.get_result)
-              result.stream_each { |row| y.yield(row) }
-              result.clear
-            end
-          end
+          Database::PostgresStream.new(connection, sql, params)
         end
 
         def query_value(sql)

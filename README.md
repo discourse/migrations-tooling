@@ -153,6 +153,13 @@ with `MIGRATIONS_RAILS=1`:
 cd gems/<gem> && MIGRATIONS_RAILS=1 ../../bin/rspec --tag rails
 ```
 
+Specs tagged `:postgres` need a PostgreSQL server but no Rails. They only create temporary
+objects, so any database works:
+
+```bash
+cd gems/core && MIGRATIONS_POSTGRES_DB=postgres ../../bin/rspec --tag postgres
+```
+
 ### Linting
 
 ```bash

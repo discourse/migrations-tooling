@@ -302,7 +302,7 @@ RSpec.describe Migrations::Converters::Adapter::Postgres do
 
     it "doesn't disturb an in-flight single-row-mode stream in the main process" do
       create_adapter do |adapter|
-        rows = adapter.query("SELECT i FROM generate_series(1, 100) AS s(i)")
+        rows = adapter.query("SELECT i FROM generate_series(1, 100) AS s(i)").each
         expect(rows.next).to eq({ i: 1 })
 
         # With concurrently running steps, workers fork while another step's
