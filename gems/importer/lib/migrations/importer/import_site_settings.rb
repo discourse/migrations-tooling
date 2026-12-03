@@ -38,18 +38,25 @@ module Migrations
 
       def apply!
         @previous_values = {}
+        @rate_limiter_was_disabled = RateLimiter.disabled?
 
         SETTINGS.each do |name, value|
           @previous_values[name] = SiteSetting.get(name)
           SiteSetting.set(name, value)
         end
 
-        if SiteSetting.purge_unactivated_users_grace_period_days > 0
+        if SiteSetting.purge_unactivated_users_grace_period_days.between?(
+             1,
+             PURGE_UNACTIVATED_USERS_GRACE_PERIOD_DAYS - 1,
+           )
           SiteSetting.purge_unactivated_users_grace_period_days =
             PURGE_UNACTIVATED_USERS_GRACE_PERIOD_DAYS
         end
-        SiteSetting.purge_deleted_uploads_grace_period_days =
-          PURGE_DELETED_UPLOADS_GRACE_PERIOD_DAYS
+        if SiteSetting.purge_deleted_uploads_grace_period_days <
+             PURGE_DELETED_UPLOADS_GRACE_PERIOD_DAYS
+          SiteSetting.purge_deleted_uploads_grace_period_days =
+            PURGE_DELETED_UPLOADS_GRACE_PERIOD_DAYS
+        end
 
         RateLimiter.disable
       end
@@ -68,7 +75,7 @@ module Migrations
         end
 
         @previous_values = nil
-        RateLimiter.enable
+        RateLimiter.enable unless @rate_limiter_was_disabled
         restored
       end
     end

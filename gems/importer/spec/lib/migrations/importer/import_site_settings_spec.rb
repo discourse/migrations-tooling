@@ -28,6 +28,10 @@ RSpec.describe Migrations::Importer::ImportSiteSettings do
     let(:rate_limiter_class) do
       Class.new do
         class << self
+          def disabled?
+            false
+          end
+
           def disable
           end
 
@@ -61,6 +65,15 @@ RSpec.describe Migrations::Importer::ImportSiteSettings do
         expect(SiteSetting.purge_deleted_uploads_grace_period_days).to eq(90)
       end
 
+      it "preserves longer grace periods configured by the administrator" do
+        SiteSetting.purge_unactivated_users_grace_period_days = 120
+        SiteSetting.purge_deleted_uploads_grace_period_days = 365
+        site_settings.apply!
+
+        expect(SiteSetting.purge_unactivated_users_grace_period_days).to eq(120)
+        expect(SiteSetting.purge_deleted_uploads_grace_period_days).to eq(365)
+      end
+
       it "keeps purging of unactivated users disabled when it is off" do
         SiteSetting.purge_unactivated_users_grace_period_days = 0
 
@@ -88,6 +101,13 @@ RSpec.describe Migrations::Importer::ImportSiteSettings do
         expect(RateLimiter).not_to have_received(:enable)
       end
 
+      it "preserves an already disabled rate limiter" do
+        allow(RateLimiter).to receive(:disabled?).and_return(true)
+        site_settings.apply!
+        site_settings.restore!
+        expect(RateLimiter).not_to have_received(:enable)
+      end
+
       it "restores only once" do
         site_settings.apply!
         site_settings.restore!
@@ -106,6 +126,7 @@ RSpec.describe Migrations::Importer::ImportSiteSettings do
     end
 
     it "loosens the settings for the run and puts them back afterwards" do
+      originally_disabled = RateLimiter.disabled?
       site_settings.apply!
       described_class::SETTINGS.each { |name, value| expect(SiteSetting.get(name)).to eq(value) }
       expect(RateLimiter).to be_disabled
@@ -113,7 +134,7 @@ RSpec.describe Migrations::Importer::ImportSiteSettings do
       site_settings.restore!
       expect(SiteSetting.min_post_length).to eq(20)
       expect(SiteSetting.clean_up_uploads).to be(true)
-      expect(RateLimiter).not_to be_disabled
+      expect(RateLimiter.disabled?).to eq(originally_disabled)
     end
   end
 end

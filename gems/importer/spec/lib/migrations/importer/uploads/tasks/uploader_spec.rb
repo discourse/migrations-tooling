@@ -44,6 +44,15 @@ RSpec.describe Migrations::Importer::Uploads::Tasks::Uploader do
       }
     end
 
+    it "retries the upload insert for the next source if the first insert failed" do
+      upload_model = Migrations::Database::FilesDB::Upload
+      allow(upload_model).to receive(:create).and_raise("insert failed")
+      expect(uploader.write(result_for("hash-1", 42))).to eq(:error)
+      allow(upload_model).to receive(:create)
+      expect(uploader.write(result_for("hash-2", 42))).to eq(:ok)
+      expect(upload_model).to have_received(:create).twice
+    end
+
     it "inserts the uploads row once per FilesDB upload ID but records every result" do
       seen = []
       allow(Migrations::Database::FilesDB::Upload).to receive(:create) { |**kwargs|

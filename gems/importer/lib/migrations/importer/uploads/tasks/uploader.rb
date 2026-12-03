@@ -242,12 +242,15 @@ module Migrations
 
           # Several source rows can dedup onto one Discourse upload (same sha1), so
           # the `uploads` row is written once and later results just reference its
-          # id. Only the writer thread mutates the set, so `add?` is race-free.
+          # id. Only the writer thread mutates the set.
           def write_upload(attributes)
             return nil if attributes.nil?
 
             upload_id = attributes[:id]
-            Database::FilesDB::Upload.create(**attributes) if @seen_upload_ids.add?(upload_id)
+            unless @seen_upload_ids.include?(upload_id)
+              Database::FilesDB::Upload.create(**attributes)
+              @seen_upload_ids.add(upload_id)
+            end
             upload_id
           end
 
