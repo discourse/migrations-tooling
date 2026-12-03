@@ -74,6 +74,9 @@ module Migrations
           loader.log! if ENV["DEBUG"]
           loader.inflector.inflect("db" => "DB", "id" => "ID", "cli" => "CLI")
           loader.push_dir(converters_path, namespace: Converters)
+          if File.directory?(private_converters_path)
+            loader.push_dir(private_converters_path, namespace: Converters)
+          end
 
           # Each converter directory collapses all of its subdirectories into a
           # single namespace, so that e.g. `discourse/steps/users.rb` defines
