@@ -1,6 +1,11 @@
 # frozen_string_literal: true
 
 require "discourse_disco_cli"
+require_relative "environment"
+
+# Core's launcher loads this file through `plugins/`, so its path leads to the
+# Discourse install even when the plugin is a symlink.
+MigrationsTooling.loaded_through(__FILE__)
 
 # The gems load when the first command class is looked up, so registering the
 # commands stays cheap.
