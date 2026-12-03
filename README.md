@@ -110,6 +110,9 @@ Two things to get right:
 
 ## Schema DSL
 
+The [migration databases guide](gems/core/db/README.md) explains what the converter,
+upload pipeline, and row importer store in each SQLite database.
+
 The schema DSL lives in `gems/tooling/lib/migrations/tooling/schema/dsl/`. Config sources
 are in `gems/tooling/config/schema/`. Generated artifacts (SQL, models, enums) are written
 into `gems/core/`. See [docs/schema-configuration.md](docs/schema-configuration.md).
