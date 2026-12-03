@@ -231,8 +231,16 @@ module UploadBench
     end
 
     def run
-      @baseline_id = ::Upload.maximum(:id) || 0
-      Importer::Uploads::SiteSettings.configure!(site_settings_options)
+      UploadBench.with_upload_limits(max_attachment_size_kb: 100 * 1024) do
+        UploadBench.with_benchmark_uploads { |ids| profile(ids) }
+      end
+    ensure
+      FileUtils.rm_rf(@work_dir)
+    end
+
+    private
+
+    def profile(ids)
       Instrument.install!
       install_query_collectors
 
@@ -258,20 +266,15 @@ module UploadBench
       # One throwaway create_for primes AR's schema-column cache and query plans,
       # so the first profiled category doesn't get charged for SCHEMA introspection
       # queries that only ever run once per process.
-      warmup(files.first) if @profile_sql
+      UploadBench.with_benchmark_uploads { warmup(files.first) } if @profile_sql && files.any?
 
       measure_distributed_mutex
 
       grouped = files.group_by { |path| category(path) }
       maybe_stackprof { grouped.each { |category, paths| profile_category(category, paths) } }
-      measure_client_server_split if @profile_sql
+      measure_client_server_split(ids) if @profile_sql
       maybe_memory_profile(files.find { |f| category(f) == "png" } || files.first)
-    ensure
-      cleanup
-      FileUtils.rm_rf(@work_dir)
     end
-
-    private
 
     def category(path)
       ext = File.extname(path).downcase.delete(".")
@@ -387,9 +390,6 @@ module UploadBench
           Discourse::SYSTEM_USER_ID,
         )
       end
-      # Drop the warmup upload again: otherwise its sha1 is on file and the same
-      # corpus file dedupes when its category runs, skewing that type's query count.
-      ::Upload.where("id > ?", @baseline_id).delete_all
     end
 
     # How much of the SQL wall time is Postgres actually working vs Ruby/AR/driver
@@ -400,10 +400,10 @@ module UploadBench
     # notification instrumentation, query-cache check and result type-casting). The
     # gap between them is the Ruby/AR overhead per query. An EXPLAIN ANALYZE of the
     # indexed lookup shows the server-side execution time on its own.
-    def measure_client_server_split
+    def measure_client_server_split(ids)
       ar = ::ActiveRecord::Base.connection
       raw = ar.raw_connection
-      sha1 = ::Upload.where("id > ?", @baseline_id).limit(1).pick(:sha1) || ("0" * 40)
+      sha1 = ::Upload.where(id: ids).limit(1).pick(:sha1) || ("0" * 40)
 
       cases = {
         "SELECT 1" => "SELECT 1",
@@ -500,21 +500,6 @@ module UploadBench
         .first(10)
         .each { |row| puts format("    %10d B  %s", row[:count], row[:data]) }
       puts
-    end
-
-    def site_settings_options
-      {
-        authorized_extensions: "*",
-        max_attachment_size_kb: 100 * 1024,
-        max_image_size_kb: 4096,
-        enable_s3_uploads: false,
-        multisite: false,
-      }
-    end
-
-    # Delete only the uploads this run created.
-    def cleanup
-      ::Upload.where("id > ?", @baseline_id || 0).delete_all
     end
   end
 end

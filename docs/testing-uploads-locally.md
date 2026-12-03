@@ -8,8 +8,8 @@ on a throwaway site, without running a converter against a real forum first.
 
 `upload_corpus.rb` writes a directory of synthetic images and attachments plus a
 matching IntermediateDB whose `upload_sources` point at them, which is exactly
-what the upload run consumes. It needs ImageMagick's `magick`, but no Rails and
-no converter run:
+what the upload run consumes. Choose a new or empty corpus directory. Generating
+images requires ImageMagick's `magick`.
 
 ```bash
 CORPUS_DIR=/tmp/upload_corpus CORPUS_IMAGES=60 CORPUS_ATTACHMENTS=20 \
@@ -81,9 +81,9 @@ With `files.db` next to the IntermediateDB the uploads step is a plain column
 copy. Check that every source id came back in `mapped.ids`, including
 deduplicated ones (several sources with the same sha1 share one upload).
 
-To test **inline mode** instead, make sure no files.db exists (or point
-`intermediate_db` at a fresh copy) and configure the `uploads:` section under
-`import.yml` with `root_paths`. The import then creates the
+To test **inline mode**, use a fresh mappings database, leave `files_db` unset,
+and make sure there is no `files.db` next to the IntermediateDB. Configure
+`uploads.root_paths` in `import.yml`. The import then creates the
 uploads itself, straight into the site.
 
 ## 4. S3, with MinIO

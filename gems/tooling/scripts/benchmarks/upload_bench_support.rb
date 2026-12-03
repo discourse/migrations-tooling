@@ -85,11 +85,11 @@ module UploadBench
   # A production site almost always stores uploads on S3; a local store is the
   # tell-tale of a throwaway dev/test site. Refuse S3 unless explicitly allowed.
   def self.ensure_safe_target!
-    return unless SiteSetting.enable_s3_uploads
+    return unless Discourse.store.external?
     return if ENV[ALLOW_S3_ENV] == "1"
 
     raise Error, <<~MSG
-      Refusing to run against an S3-backed store (enable_s3_uploads is on). This
+      Refusing to run against an external upload store. This
       looks like a real site. Set #{ALLOW_S3_ENV}=1 only if you are certain the
       target bucket is throwaway.
     MSG
@@ -115,6 +115,39 @@ module UploadBench
       end
     UploadCreator.prepend(mod)
     @force_optimize_installed = true
+  end
+
+  # Track inserts in this process, including the pipeline's worker threads.
+  # A deduplicated upload and rows created by other processes belong to the site.
+  def self.with_benchmark_uploads
+    ids = []
+    mutex = Mutex.new
+    track = ->(upload) { mutex.synchronize { ids << upload.id } }
+    Upload.after_create(&track)
+    begin
+      yield ids
+    ensure
+      Upload.skip_callback(:create, :after, track)
+      Upload.where(id: ids).find_each(&:destroy!)
+    end
+  end
+
+  def self.with_upload_limits(max_attachment_size_kb:)
+    settings = {
+      authorized_extensions: "*",
+      max_attachment_size_kb:,
+      max_image_size_kb: 4096,
+      clean_up_uploads: false,
+    }
+    previous = settings.to_h { |name, _| [name, SiteSetting.get(name)] }
+    begin
+      settings.each { |name, value| SiteSetting.set(name, value) }
+      yield
+    ensure
+      previous.each do |name, value|
+        SiteSetting.set(name, value) if SiteSetting.get(name) == settings[name]
+      end
+    end
   end
 
   # --- Simulated store latency ---------------------------------------------
@@ -173,25 +206,6 @@ module UploadBench
     sleep(seconds) if seconds > 0
   end
 
-  # --- ImageMagick thread limit --------------------------------------------
-  #
-  # ImageMagick does its own OpenMP threading inside each convert/identify
-  # subprocess, honouring the MAGICK_THREAD_LIMIT env var (verified via
-  # `magick -list resource`: default Thread: <cores>, with the var set Thread: 1).
-  # The subprocesses inherit our environment, so setting it here caps them. Pass
-  # nil to fully remove the var (an empty string is NOT "unset" - ImageMagick
-  # reads empty as 1).
-  def self.with_magick_thread_limit(limit)
-    key = "MAGICK_THREAD_LIMIT"
-    had_key = ENV.key?(key)
-    previous = ENV[key]
-
-    limit.nil? ? ENV.delete(key) : ENV[key] = limit.to_s
-    yield
-  ensure
-    had_key ? ENV[key] = previous : ENV.delete(key)
-  end
-
   # --- CPU sampling via /proc/stat -----------------------------------------
   #
   # Subprocess time (convert, oxipng, ...) is invisible to Ruby's own clocks, so
@@ -202,13 +216,14 @@ module UploadBench
   CpuSnapshot = Struct.new(:busy, :total)
 
   def self.cpu_snapshot
+    return unless File.readable?("/proc/stat")
     line = File.foreach("/proc/stat").find { |l| l.start_with?("cpu ") }
     return nil unless line
 
     values = line.split[1..].map(&:to_i)
     # user nice system idle iowait irq softirq steal guest guest_nice
     idle = values[3] + values[4] # idle + iowait
-    total = values.sum
+    total = values.first(8).sum
     CpuSnapshot.new(total - idle, total)
   end
 

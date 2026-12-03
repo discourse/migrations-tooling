@@ -91,9 +91,10 @@ module UploadBench
     end
 
     def generate
-      ensure_magick!
-      FileUtils.rm_rf(@root_dir)
-      FileUtils.mkdir_p(@files_dir)
+      ensure_magick! if @images.positive?
+      FileUtils.mkdir_p(@root_dir)
+      raise Error, "Corpus directory must be empty: #{@root_dir}" unless Dir.empty?(@root_dir)
+      Dir.mkdir(@files_dir)
 
       Migrations::Database.migrate(
         @db_path,
@@ -130,7 +131,7 @@ module UploadBench
         path = File.join(@files_dir, name)
         render_image(tier, path, @seed + i)
         bytes += File.size(path)
-        insert_row(db, path: name, filename: name, type: 1) # 1 = image-ish; type is unused by find-in-paths
+        insert_row(db, name)
       end
       bytes
     end
@@ -144,7 +145,7 @@ module UploadBench
         size = attachment_size(i)
         write_random_bytes(path, size, @seed + 100_000 + i)
         bytes += size
-        insert_row(db, path: name, filename: name, type: 2)
+        insert_row(db, name)
       end
       bytes
     end
@@ -202,10 +203,10 @@ module UploadBench
 
     # `path` is relative to `files/`, the root path an upload run gets: the
     # upload source locator only accepts files inside a root.
-    def insert_row(db, path:, filename:, type:)
+    def insert_row(db, name)
       db.insert(
-        "INSERT OR IGNORE INTO upload_sources (id, filename, path, type) VALUES (?, ?, ?, ?)",
-        [Migrations::ID.hash(path), filename, path, type],
+        "INSERT INTO upload_sources (id, filename, path) VALUES (?, ?, ?)",
+        [Migrations::ID.hash(name), name, name],
       )
     end
 
