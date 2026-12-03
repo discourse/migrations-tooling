@@ -4,7 +4,7 @@ module Migrations
   module Importer
     module Steps
       class UserAvatars < CopyStep
-        depends_on :users
+        depends_on :users, :uploads
 
         requires_set :existing_user_ids, "SELECT DISTINCT user_id FROM user_avatars"
 
@@ -35,16 +35,16 @@ module Migrations
         private
 
         def transform_row(row)
-          return nil if @existing_user_ids.include?(row[:user_id])
-
-          # TODO Enum
           case row[:avatar_type]
-          when 1
+          when Enums::AvatarType::CUSTOM
             row[:custom_upload_id] = row[:avatar_upload_id]
-          when 2
+          when Enums::AvatarType::GRAVATAR
             row[:gravatar_upload_id] = row[:avatar_upload_id]
             row[:last_gravatar_download_attempt] = NOW
+          else
+            return
           end
+          return unless @existing_user_ids.add?(row[:user_id])
 
           super
         end
