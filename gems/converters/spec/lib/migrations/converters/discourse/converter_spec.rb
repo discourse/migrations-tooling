@@ -251,18 +251,24 @@ RSpec.describe Migrations::Converters::Discourse::Converter do
         expect(args[:internal_link_base_prefix]).to be_nil
       end
 
-      it "drops the port and normalizes a trailing slash in the prefix" do
+      it "keeps non-default ports and normalizes default ports and trailing slashes" do
         args =
           posts_args(
             source_site: {
-              base_url: "https://forum.example.com:8080/forum/",
-              former_domains: %w[old.example.com],
+              base_url: "http://LOCALHOST:3000/forum/",
+              former_domains: %w[
+                https://old.example.com:443
+                http://other.example.com:80
+                //localhost:80
+              ],
             },
           )
 
         expect(args[:internal_link_hosts]).to eq(
-          "forum.example.com" => "/forum",
+          "localhost:3000" => "/forum",
           "old.example.com" => nil,
+          "other.example.com" => nil,
+          "localhost:80" => nil,
         )
         expect(args[:internal_link_base_prefix]).to eq("/forum")
       end

@@ -73,7 +73,7 @@ module Migrations
 
         # The source site's hosts and their path prefixes, from `base_url` and
         # `former_domains` in the `source_site` settings. Hosts are downcased
-        # without the port, so `http://`, `https://` and `//host` links all
+        # with non-default ports preserved, so `http://`, `https://` and `//host` links all
         # match. The prefix is the URL's path (`/forum` for a subfolder install,
         # nil for a root install) and can differ per host. The current base URL
         # wins when a former URL has the same host. Without the setting only
@@ -94,7 +94,7 @@ module Migrations
           [*Array(site[:former_domains]), site[:base_url]].compact
         end
 
-        # Splits a URL into its downcased host without the port and its path
+        # Splits a URL into its downcased host with any non-default port and its path
         # prefix. Accepts a bare host, `//host` and a full URL. The prefix has a
         # leading slash and no trailing slash, or is nil for an empty path or `/`.
         # A URL without a host raises, so a typo in the settings doesn't silently
@@ -107,6 +107,7 @@ module Migrations
 
           raise "Invalid source_site URL (no host): #{url.inspect}" if host.blank?
 
+          host = "#{host}:#{uri.port}" if uri.port && uri.port != uri.default_port
           [host, normalize_prefix(uri.path)]
         rescue URI::InvalidURIError => e
           raise "Invalid source_site URL #{url.inspect}: #{e.message}"
