@@ -255,7 +255,7 @@ RSpec.describe Migrations::Converters::Discourse::Converter do
         args =
           posts_args(
             source_site: {
-              base_url: "http://LOCALHOST:3000/forum/",
+              base_url: "http://LOCALHOST:03000/forum/",
               former_domains: %w[
                 https://old.example.com:443
                 http://other.example.com:80
@@ -270,6 +270,14 @@ RSpec.describe Migrations::Converters::Discourse::Converter do
           "other.example.com" => nil,
           "localhost:80" => nil,
         )
+        scanner = Migrations::Converters::Discourse::MarkdownScanner::UrlOrigin
+        origin =
+          scanner.classify(
+            "http://localhost:03000/forum/t/1",
+            hosts: args[:internal_link_hosts],
+            base_prefix: nil,
+          )
+        expect(origin.path).to eq("/t/1")
         expect(args[:internal_link_base_prefix]).to eq("/forum")
       end
 
