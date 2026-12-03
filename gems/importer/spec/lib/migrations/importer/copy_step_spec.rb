@@ -24,7 +24,7 @@ RSpec.describe "Migrations::Importer::CopyStep" do
       rows_query "SELECT id FROM records WHERE id >= ? ORDER BY id", 2
 
       attr_reader :events
-      public :fetch_rows, :total_count
+      public :fetch_rows, :total_count, :after_commit_of_skipped_rows
 
       private
 
@@ -62,6 +62,27 @@ RSpec.describe "Migrations::Importer::CopyStep" do
 
       expect(step.total_count).to eq(2)
     end
+  end
+
+  it "leaves aliases of quarantined destination IDs unmapped" do
+    step_class.table_name :records
+    step_class.store_mapped_ids true
+    discourse_db = instance_double(Migrations::Importer::DiscourseDB)
+    allow(discourse_db).to receive(:query_array).with(
+      "SELECT id FROM records WHERE id IN ($1, $2)",
+      10,
+      11,
+    ).and_return([11])
+    @database.execute("ATTACH DATABASE ':memory:' AS mapped")
+    @database.execute("CREATE TABLE mapped.ids (original_id, type, discourse_id)")
+    copy_step = step_class.new(@database, discourse_db, nil, nil)
+    copy_step.after_commit_of_skipped_rows(
+      [{ original_id: "missing", id: 10 }, { original_id: "existing", id: 11 }],
+    )
+
+    expect(@database.query("SELECT original_id FROM mapped.ids").pluck(:original_id)).to eq(
+      ["existing"],
+    )
   end
 
   it "defers work until consumption and reports progress after each transformed or skipped row" do

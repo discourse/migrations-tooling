@@ -151,8 +151,17 @@ module Migrations
       def after_commit_of_skipped_rows(rows)
         return unless self.class.store_mapped_ids?
 
+        # A deduplicated source can borrow the ID of an earlier row before COPY
+        # runs. If that row was quarantined, leave its aliases for the next run.
+        ids = rows.filter_map { |row| row[:id] if row[:original_id] }.uniq
+        return if ids.empty?
+
+        table = self.class.table_name || self.class.name.demodulize.underscore
+        params = ids.each_index.map { |i| "$#{i + 1}" }.join(", ")
+        existing =
+          @discourse_db.query_array("SELECT id FROM #{table} WHERE id IN (#{params})", *ids).to_set
         rows.each do |row|
-          if row[:id] && row[:original_id]
+          if row[:original_id] && existing.include?(row[:id])
             @intermediate_db.insert(
               INSERT_MAPPED_IDS_SQL,
               [row[:original_id], @mapping_type, row[:id]],

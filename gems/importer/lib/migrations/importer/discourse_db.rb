@@ -66,11 +66,13 @@ module Migrations
             end
           else
             begin
-              insert_batch(sql, encoder, column_names, sliced_rows, &on_commit)
+              committed = insert_batch(sql, encoder, column_names, sliced_rows)
             rescue PG::Error => e
               raise e.class,
                     "#{e.message.strip} (table #{table_name}, rows #{row_offset + 1}-#{row_offset + sliced_rows.size} of this step)",
                     e.backtrace
+            else
+              on_commit.call(*committed)
             end
           end
 
@@ -123,7 +125,7 @@ module Migrations
 
       private
 
-      def insert_batch(sql, encoder, column_names, batch, &on_commit)
+      def insert_batch(sql, encoder, column_names, batch)
         inserted_rows = []
         skipped_rows = []
         column_count = column_names.size
@@ -147,13 +149,9 @@ module Migrations
               inserted_rows << row
             end
           end
-
-          # give the caller a chance to do some work when a batch has been committed,
-          # for example, to store ID mappings
-          on_commit.call(inserted_rows, skipped_rows)
         end
 
-        nil
+        [inserted_rows, skipped_rows]
       end
 
       # Collects the isolated `[row, error]` failures into `failed` instead of
@@ -170,9 +168,8 @@ module Migrations
         failed_limit,
         &on_commit
       )
-        insert_batch(sql, encoder, column_names, batch, &on_commit)
-        nil
-      rescue PG::Error => e
+        committed = insert_batch(sql, encoder, column_names, batch)
+      rescue PG::DataException, PG::IntegrityConstraintViolation => e
         insertable = batch.reject { |row| row[SKIP_ROW_MARKER] }
         raise if insertable.empty?
 
@@ -213,6 +210,8 @@ module Migrations
           failed_limit,
           &on_commit
         )
+      else
+        on_commit.call(*committed)
       end
 
       # timestamps arrive as the literal NOW(), which Postgres evaluates in

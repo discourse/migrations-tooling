@@ -96,6 +96,32 @@ RSpec.describe Migrations::Importer::DiscourseDB, :rails do
     expect(failed.map(&:last)).to all(be_a(PG::NotNullViolation))
   end
 
+  it "reports only committed rows when a constraint is checked at commit" do
+    db.query_array("CREATE TEMP TABLE deferred_ids (id int UNIQUE DEFERRABLE INITIALLY DEFERRED)")
+    db.query_array("INSERT INTO deferred_ids VALUES (1)")
+    committed = []
+    failed = []
+    db.copy_data(
+      "deferred_ids",
+      [:id],
+      [{ id: 1 }, { id: 2 }],
+      on_failed_row: ->(row, _error) { failed << row[:id] },
+    ) { |inserted, _skipped| committed.concat(inserted.pluck(:id)) }
+
+    expect(committed).to eq([2])
+    expect(failed).to eq([1])
+  end
+
+  it "propagates a commit callback failure without retrying its rows" do
+    db.query_array("CREATE TEMP TABLE callback_ids (id int)")
+    expect {
+      db.copy_data("callback_ids", [:id], [{ id: 1 }], on_failed_row: ->(*) { raise "retried" }) do
+        raise PG::DataException, "callback failed"
+      end
+    }.to raise_error(PG::DataException, "callback failed")
+    expect(db.query_array("SELECT id FROM callback_ids")).to eq([1])
+  end
+
   it "still hands marker-skipped rows to the commit callback when their sub-batch fails" do
     db.query_array("CREATE TEMP TABLE _db_spec_markers (id int NOT NULL)")
     skipped_seen = []
