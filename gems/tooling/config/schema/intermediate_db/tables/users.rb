@@ -2,7 +2,7 @@
 
 Migrations::Tooling::Schema.table :users do
   add_column :original_username, :text
-  add_column :avatar_type, :integer
+  add_column :avatar_type, :integer, enum: :avatar_type
 
   index :uploaded_avatar_id, where: "uploaded_avatar_id IS NOT NULL"
 

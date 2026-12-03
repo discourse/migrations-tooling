@@ -37,11 +37,10 @@ module Migrations
         def transform_row(row)
           return nil if @existing_user_ids.include?(row[:user_id])
 
-          # TODO Enum
           case row[:avatar_type]
-          when 1
+          when Enums::AvatarType::CUSTOM
             row[:custom_upload_id] = row[:avatar_upload_id]
-          when 2
+          when Enums::AvatarType::GRAVATAR
             row[:gravatar_upload_id] = row[:avatar_upload_id]
             row[:last_gravatar_download_attempt] = NOW
           end

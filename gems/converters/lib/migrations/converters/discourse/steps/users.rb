@@ -40,16 +40,18 @@ module Migrations
         processor do
           def setup
             @avatar_upload_creator =
-              UploadCreator.new(column_prefix: "avatar", upload_type: "avatar")
+              UploadCreator.new(column_prefix: "avatar", upload_type: Enums::UploadType::AVATAR)
           end
 
           def process(item)
             avatar_type =
               case item[:uploaded_avatar_id]
+              when nil
+                nil
               when item[:avatar_custom_upload_id]
-                1 # TODO Enum
+                Enums::AvatarType::CUSTOM
               when item[:gravatar_upload_id]
-                2 # TODO Enum
+                Enums::AvatarType::GRAVATAR
               end
             avatar_upload_id = @avatar_upload_creator.create_for(item) if avatar_type
 

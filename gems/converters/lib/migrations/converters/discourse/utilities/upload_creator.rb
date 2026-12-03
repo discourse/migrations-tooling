@@ -12,7 +12,7 @@ module Migrations
           @origin_column = :"#{column_prefix}origin"
           @user_id_column = :"#{column_prefix}user_id"
 
-          @upload_type = upload_type # TODO Enum
+          @upload_type = upload_type
         end
 
         def create_for(item)
