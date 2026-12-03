@@ -239,9 +239,8 @@ RSpec.describe Migrations::Conversion::StepScheduler, :integration do
       define_steps(
         Listing:
           step_class(partitioned: true) do
-            def process(item)
-              return unless item[:id] % 5 == 0
-
+            # Every worker runs this once, however many chunks it gets.
+            def setup
               targets =
                 (Dir.children("/proc/self/fd") - %w[0 1 2]).filter_map do |fd|
                   File.readlink("/proc/self/fd/#{fd}")
@@ -250,6 +249,9 @@ RSpec.describe Migrations::Conversion::StepScheduler, :integration do
                 end
               path = File.join(ENV.fetch("FORK_SPEC_DESCRIPTORS"), Process.pid.to_s)
               File.write(path, targets.join("\n"))
+            end
+
+            def process(item)
             end
           end,
         # Runs at the same time, holding its own connection and pipes.
@@ -266,7 +268,7 @@ RSpec.describe Migrations::Conversion::StepScheduler, :integration do
 
     listings =
       Dir.children(descriptors_dir).map { |name| File.read(File.join(descriptors_dir, name)).lines }
-    expect(listings.size).to be > 1
+    expect(listings.size).to eq(3)
     listings.each do |targets|
       # Its own output pipe and the step's chunk queue; no socket at all.
       expect(targets.grep(/\Asocket:/)).to be_empty
