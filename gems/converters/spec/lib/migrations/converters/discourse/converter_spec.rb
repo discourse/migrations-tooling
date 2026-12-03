@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 RSpec.describe Migrations::Converters::Discourse::Converter do
-  describe "#step_args" do
+  describe "step args" do
     it "builds a fresh source adapter per step so concurrent steps don't share a connection" do
       adapters = [
         instance_double(Migrations::Converters::Adapter::Postgres),
@@ -21,7 +21,7 @@ RSpec.describe Migrations::Converters::Discourse::Converter do
       ).twice
     end
 
-    context "for the Posts step", :discourse do
+    context "with the Posts step", :discourse do
       let(:source_db) { instance_double(Migrations::Converters::Adapter::Postgres) }
 
       before do
@@ -46,7 +46,7 @@ RSpec.describe Migrations::Converters::Discourse::Converter do
       end
 
       def posts_args(settings = {})
-        described_class.new(settings).step_args(Migrations::Converters::Discourse::Posts)
+        described_class.new(settings).shared_step_args(Migrations::Converters::Discourse::Posts)
       end
 
       it "loads the source group names and here_mention setting for mention classification" do
@@ -59,7 +59,6 @@ RSpec.describe Migrations::Converters::Discourse::Converter do
 
         args = posts_args
 
-        expect(args[:source_db]).to be(source_db)
         expect(args[:group_names]).to eq(%w[staff moderators])
         expect(args[:here_mention]).to eq("everyone")
       end
@@ -143,49 +142,20 @@ RSpec.describe Migrations::Converters::Discourse::Converter do
         expect(posts_args[:custom_emoji_names]).to eq(%w[parrot +1])
       end
 
-      it "loads the metadata once for the whole run" do
+      it "keeps the shared data out of every worker's own args" do
         converter = described_class.new({})
 
-        first = converter.step_args(Migrations::Converters::Discourse::Posts)
-        second = converter.step_args(Migrations::Converters::Discourse::Posts)
-
-        expect(first[:markdown_bundle]).to be(second[:markdown_bundle])
-        expect(first[:mention_names]).to be(second[:mention_names])
-        expect(source_db).to have_received(:query).with("SELECT username FROM users").once
-        expect(Migrations::Converters::MarkdownEngine::Bundle).to have_received(:load_or_build).once
-      end
-
-      # The scheduler plans a step on one thread while its coordinator builds it
-      # on another, so both ask for the args at once.
-      it "loads the metadata once when two threads ask at the same time" do
-        converter = described_class.new({})
-        bundles =
-          Array
-            .new(2) do
-              Thread.new do
-                converter.step_args(Migrations::Converters::Discourse::Posts)[:markdown_bundle]
-              end
-            end
-            .map(&:value)
-
-        expect(bundles.uniq.size).to eq(1)
-        expect(source_db).to have_received(:query).with("SELECT username FROM users").once
-      end
-
-      it "closes the connection it opened for the metadata and hands the step a fresh one" do
-        metadata_db = instance_double(Migrations::Converters::Adapter::Postgres)
-        step_db = instance_double(Migrations::Converters::Adapter::Postgres)
-        allow(Migrations::Converters::Adapter::Postgres).to receive(:new).and_return(
-          step_db,
-          metadata_db,
+        expect(converter.step_args(Migrations::Converters::Discourse::Posts).keys).to eq(
+          [:source_db],
         )
-        allow(metadata_db).to receive(:close)
-        allow(metadata_db).to receive(:query).and_return([])
+        expect(converter.shared_step_args(Migrations::Converters::Discourse::Users)).to eq({})
+      end
 
+      it "closes the connection it opened for the shared data" do
         args = posts_args
 
-        expect(args[:source_db]).to be(step_db)
-        expect(metadata_db).to have_received(:close)
+        expect(args).not_to have_key(:source_db)
+        expect(source_db).to have_received(:close)
       end
 
       it "maps each source host to its path prefix (base URL and former domains)" do
