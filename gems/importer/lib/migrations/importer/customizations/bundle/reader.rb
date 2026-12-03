@@ -84,7 +84,12 @@ module Migrations
             else
               FileUtils.mkdir_p(File.dirname(destination))
               File.open(destination, "wb") do |file|
-                entry.get_input_stream { |stream| IO.copy_stream(stream, file) }
+                entry.get_input_stream do |stream|
+                  written = IO.copy_stream(stream, file, entry.size)
+                  if written != entry.size || stream.read(1)
+                    raise Error, "Bundle entry '#{name}' does not match its declared size"
+                  end
+                end
               end
             end
           end

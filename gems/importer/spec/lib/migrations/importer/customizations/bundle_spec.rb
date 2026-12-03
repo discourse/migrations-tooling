@@ -54,6 +54,15 @@ RSpec.describe Migrations::Importer::Customizations::Bundle do
     end
   end
 
+  it "preserves the previous bundle if its replacement cannot be written" do
+    path = zip_with("manifest.json" => manifest.to_json)
+    original = File.binread(path)
+    allow(Zip::File).to receive(:open).and_raise(IOError, "write failed")
+
+    expect { writer_class.open { |writer| writer.write(path, manifest) } }.to raise_error(IOError)
+    expect(File.binread(path)).to eq(original)
+  end
+
   it "rejects entries with '..' segments" do
     path = zip_with("manifest.json" => manifest.to_json, "uploads/../../evil.txt" => "x")
     expect { reader_class.open(path) { nil } }.to raise_error(error, /contains '\.\.'/)

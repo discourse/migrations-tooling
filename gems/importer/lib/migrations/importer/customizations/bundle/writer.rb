@@ -56,15 +56,18 @@ module Migrations
           def write(output_path, manifest)
             File.write(File.join(@staging_dir, MANIFEST), JSON.pretty_generate(manifest))
 
-            FileUtils.rm_f(output_path)
-            Zip::File.open(output_path, create: true) do |zip|
-              Dir
-                .glob("**/*", base: @staging_dir)
-                .sort
-                .each do |relative|
-                  source = File.join(@staging_dir, relative)
-                  zip.add(relative, source) if File.file?(source)
-                end
+            Dir.mktmpdir(".customizations-", File.dirname(File.expand_path(output_path))) do |dir|
+              archive = File.join(dir, "bundle.zip")
+              Zip::File.open(archive, create: true) do |zip|
+                Dir
+                  .glob("**/*", base: @staging_dir)
+                  .sort
+                  .each do |relative|
+                    source = File.join(@staging_dir, relative)
+                    zip.add(relative, source) if File.file?(source)
+                  end
+              end
+              File.rename(archive, output_path)
             end
           end
 
