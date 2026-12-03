@@ -38,6 +38,7 @@ module Migrations
                        flair_icon
                        flair_upload_id
                        full_name
+                       incoming_email
                        grant_trust_level
                        members_visibility_level
                        membership_request_template
@@ -81,13 +82,11 @@ module Migrations
 
         def setup
           @unique_name_finder = GroupNameFinder.new(@shared_data)
+          @incoming_emails = Set.new
           @max_domains = SiteSetting.max_automatic_membership_email_domains
         end
 
         def transform_row(row)
-          # TODO(selase):
-          #   1. Cook bio_raw
-          #   2. Adopt importer framework warning implementation once available
           if (existing_id = row[:existing_id])
             row[:id] = resolve_existing_id(existing_id)
 
@@ -98,6 +97,8 @@ module Migrations
           row[:full_name] = sanitize_string(row[:full_name], MAX_FULL_NAME_LENGTH)
           row[:title] = sanitize_string(row[:title])
           row[:bio_raw] = sanitize_string(row[:bio_raw])
+          row[:bio_cooked] = PrettyText.cook(row[:bio_raw]) if row[:bio_raw].present?
+          row[:incoming_email] = incoming_email(row)
           row[:membership_request_template] = sanitize_string(
             row[:membership_request_template],
             MAX_MEMBER_REQUEST_TEMPLATE_LENGTH,
@@ -192,6 +193,30 @@ module Migrations
           row[:flair_upload_id] = row[:discourse_flair_upload_id]
 
           super
+        end
+
+        def incoming_email(row)
+          return if row[:incoming_email].blank?
+
+          group = Group.new(incoming_email: row[:incoming_email])
+          group.downcase_incoming_email
+
+          group.incoming_email_validator
+          if group.errors.any?
+            notice("#{row[:name]}: #{group.errors.full_messages.join(", ")}")
+            return
+          end
+
+          emails = group.incoming_email.split("|")
+          if (duplicate = emails.find { |email| @incoming_emails.include?(email) })
+            notice(
+              "#{row[:name]}: Incoming address '#{duplicate}' already belongs to an imported group",
+            )
+            return
+          end
+
+          @incoming_emails.merge(emails)
+          group.incoming_email
         end
 
         def resolve_existing_id(existing_id)
