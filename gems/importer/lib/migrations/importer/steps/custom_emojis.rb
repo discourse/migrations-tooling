@@ -29,7 +29,10 @@ module Migrations
               "invalid name"
             elsif row[:group].to_s.length > CustomEmoji::MAX_GROUP_LENGTH
               "group is too long"
-            elsif Emoji.exists?(name) || !@existing_names.add?(name)
+            elsif !@existing_names.add?(name)
+              row[:check_upload_reference] = true
+              "name already exists"
+            elsif Emoji.exists?(name)
               "name already exists"
             end
 
@@ -41,15 +44,26 @@ module Migrations
           super
         end
 
-        # COPY bypasses CustomEmoji's after_save hook. Record the references on
-        # the same connection while this batch is still in its transaction.
+        # COPY bypasses CustomEmoji's after_save hook. Recheck matching rows
+        # on a rerun in case the process stopped after committing the emoji.
         def after_commit_of_inserted_rows(rows)
-          names = rows.map { |row| row.fetch(:name) }
-          @discourse_db.query_array(<<~SQL, names.to_json).to_a
+          ensure_upload_references(rows)
+        end
+
+        def after_commit_of_skipped_rows(rows)
+          ensure_upload_references(rows.select { |row| row[:check_upload_reference] })
+        end
+
+        def ensure_upload_references(rows)
+          return if rows.empty?
+          uploads = rows.map { |row| row.slice(:name, :upload_id) }
+          @discourse_db.query_array(<<~SQL, uploads.to_json).to_a
             INSERT INTO upload_references (upload_id, target_type, target_id, created_at, updated_at)
             SELECT upload_id, 'CustomEmoji', id, created_at, updated_at
             FROM custom_emojis
-            WHERE name IN (SELECT json_array_elements_text($1::json))
+            WHERE (name, upload_id) IN (
+              SELECT name, upload_id FROM json_to_recordset($1::json) AS source(name text, upload_id integer)
+            )
             ON CONFLICT DO NOTHING
           SQL
         end

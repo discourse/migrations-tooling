@@ -17,7 +17,9 @@ RSpec.describe "imported custom emojis", :rails do
              (3, 'No Spaces', 'image', 22), (4, 'migration_lost', 'missing', 22),
              (5, 'migration_parrot', 'image', NULL)
     SQL
-    2.times { run_step(Migrations::Importer::Steps::CustomEmojis) }
+    run_step(Migrations::Importer::Steps::CustomEmojis)
+    destination.query_array("DELETE FROM upload_references").to_a
+    run_step(Migrations::Importer::Steps::CustomEmojis)
 
     expect(
       destination.query_array(
