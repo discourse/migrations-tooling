@@ -33,3 +33,24 @@ README (conventions, gotchas, do/don't notes for automated contributors).
   the subcommand instead of printing its help. Leave groups without options;
   a bare `group --help` surfaces as an unparsable token, which `Bootstrap`
   turns into usage with exit 0.
+
+## Benchmarks
+
+- **Benchmark scripts live on the `benchmarks` branch, not on `main`.** The branch
+  is `main` plus scripts under `gems/tooling/benchmarks/`. Don't add benchmark or
+  profiling scripts to a PR. Commit them to `benchmarks` instead and say in the PR
+  description that the scripts are there.
+
+- **Measured numbers go into the PR description or the commit message.** Never
+  into a file in the repo, on either branch.
+
+- **Rebase `benchmarks` onto `main` before using it**, and fix the scripts that no
+  longer run. Nothing in CI runs them, so they go stale silently. The branch only
+  adds files in its own directory, so the rebase itself doesn't conflict.
+
+- **Clean it up while you're there.** Delete scripts that only compared `main`
+  with a branch that is merged by now. Keep the ones that measure something we
+  will ask again (whole-run timing, memory, reliability).
+
+- Tools that people use outside of benchmarking, like
+  `gems/tooling/scripts/compare_intermediate_dbs.rb`, stay on `main`.
