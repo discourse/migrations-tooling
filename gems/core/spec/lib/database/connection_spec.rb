@@ -229,52 +229,15 @@ RSpec.describe Migrations::Database::Connection do
     end
   end
 
-  context "when `Migrations::ForkManager.fork` is used" do
-    it "temporarily closes the connection while a process fork is created" do
-      create_connection do |connection|
-        expect(connection.closed?).to be false
+  it "keeps the process from forking while it is open" do
+    create_connection do |connection|
+      expect { Migrations::ForkServer.check_fork_safety! }.to raise_error(
+        Migrations::ForkServer::Error,
+        /open connections: SQLite database .*test\.db/,
+      )
 
-        connection.db.execute("CREATE TABLE foo (id INTEGER)")
-        connection.insert("INSERT INTO foo (id) VALUES (?)", [1])
-        expect(connection.db.query_splat("SELECT id FROM foo")).to contain_exactly(1)
-
-        db_before_fork = connection.db
-
-        Migrations::ForkManager.fork do
-          expect(connection.closed?).to be true
-          expect(connection.db).to be_nil
-        end
-
-        expect(connection.closed?).to be false
-        expect(connection.db).to_not eq(db_before_fork)
-
-        connection.insert("INSERT INTO foo (id) VALUES (?)", [2])
-        expect(connection.db.query_splat("SELECT id FROM foo")).to contain_exactly(1, 2)
-      end
-    end
-
-    it "works with multiple forks" do
-      create_connection do |connection|
-        expect(connection.closed?).to be false
-
-        Migrations::ForkManager.fork { expect(connection.closed?).to be true }
-
-        expect(connection.closed?).to be false
-
-        Migrations::ForkManager.fork { expect(connection.closed?).to be true }
-
-        expect(connection.closed?).to be false
-      end
-    end
-
-    it "cleans up fork hooks when connection gets closed" do
-      expect(Migrations::ForkManager.hook_count).to eq(0)
-
-      create_connection do |connection|
-        expect(Migrations::ForkManager.hook_count).to eq(2)
-        connection.close
-        expect(Migrations::ForkManager.hook_count).to eq(0)
-      end
+      connection.close
+      expect { Migrations::ForkServer.check_fork_safety! }.not_to raise_error
     end
   end
 end

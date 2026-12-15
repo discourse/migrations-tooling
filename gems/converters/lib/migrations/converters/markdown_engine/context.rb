@@ -6,13 +6,10 @@ require "mini_racer"
 module Migrations
   module Converters
     module MarkdownEngine
-      # One V8 engine per worker process. V8 contexts do not survive forking, so
-      # a context is created after fork (a worker step's `setup`) and a fork
-      # hook discards any instance a child accidentally inherits.
+      # One V8 engine per worker process. V8 does not survive forking, so a
+      # context is created only in a worker (a step's `setup`), which never
+      # forks again. While one is open the process refuses to fork.
       class Context
-        class DiscardedError < StandardError
-        end
-
         # PrettyText allows 25s because it renders; a scan only parses. The
         # slowest legitimate parse we measured on a large corpus was 435 ms, so
         # 3 seconds has plenty of headroom while it keeps one runaway body from
@@ -31,8 +28,8 @@ module Migrations
           @needs_rebuild = false
           @monitor = Mutex.new
           @watchdog_signal = ConditionVariable.new
-          @fork_hook = ForkManager.after_fork_child { discard! }
           build_context(@timeout_ms)
+          ForkServer.track(self, "V8 context")
         end
 
         # @param posts [Array<Hash>] `{ id:, raw: }` per post
@@ -46,7 +43,7 @@ module Migrations
         def scan(posts, timeout_ms: nil)
           wanted = timeout_ms || @timeout_ms
           if @context.nil?
-            raise DiscardedError unless @needs_rebuild
+            raise "The markdown engine is closed" unless @needs_rebuild
             build_context(wanted)
           elsif wanted > @ceiling_ms
             dispose_context
@@ -73,26 +70,7 @@ module Migrations
           dispose_context
           @needs_rebuild = false
           stop_watchdog
-
-          if @fork_hook
-            ForkManager.remove_after_fork_child(@fork_hook)
-            @fork_hook = nil
-          end
-        end
-
-        # Runs in a freshly forked child: the inherited isolate belongs to the
-        # parent and must not be used or disposed from here, so only the
-        # reference is dropped — and no lazy rebuild either, a worker builds its
-        # own context deliberately.
-        def discard!
-          @context = nil
-          @needs_rebuild = false
-          # Threads do not survive a fork, and a lock the watchdog held while
-          # the parent forked would still be held here.
-          @monitor = Mutex.new
-          @watchdog_signal = ConditionVariable.new
-          @watchdog = nil
-          @deadline = nil
+          ForkServer.untrack(self)
         end
 
         private

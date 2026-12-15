@@ -189,8 +189,20 @@ RSpec.describe Migrations::Converters::MarkdownEngine::Context, :discourse do
     expect(results.map { |result| result["id"] }).to eq([7, 9])
   end
 
-  it "refuses to scan after being discarded" do
-    context.discard!
-    expect { context.scan([{ id: 1, raw: "x" }]) }.to raise_error(described_class::DiscardedError)
+  it "refuses to scan after being closed" do
+    context.close
+    expect { context.scan([{ id: 1, raw: "x" }]) }.to raise_error(RuntimeError, /closed/)
+  end
+
+  it "keeps the process from forking while it is open" do
+    open_contexts = -> do
+      Migrations::ForkServer.check_fork_safety!
+      0
+    rescue Migrations::ForkServer::Error => e
+      e.message.scan("V8 context").size
+    end
+
+    context.scan([{ id: 1, raw: "x" }])
+    expect { context.close }.to change(&open_contexts).by(-1)
   end
 end

@@ -47,21 +47,21 @@ A converter that reads files from a Discourse install declares `requires_discour
 Discourse converter does, because its markdown engine builds its parser bundle from core's sources
 (it caches the bundle under `<discourse>/tmp/migrations/`).
 
-### Source DB adapters and fork safety
+### Worker processes and source DB adapters
 
-Worker processes inherit the source DB connection's socket from the main process. Whether
-that's dangerous depends on the client library: a destructor that only closes the file
-descriptor is harmless (the parent still holds it, so the kernel sends nothing over the
-wire), but a destructor that writes a protocol goodbye kills the parent's session as soon
-as a worker exits — libpq sends a Terminate message, MySQL clients send `COM_QUIT`.
+A conversion runs its steps in worker processes. They all come from one fork server, which
+`Conversion::Base#run` starts before it opens any database or starts a thread. For each step the
+server forks a job process; the job loads the step's shared data (`shared_step_args`, e.g. all
+usernames for the Posts step), then forks the step's workers, or runs a single worker itself.
+`--no-fork` runs every step inline instead.
 
-`Adapter::Postgres` handles this by registering a `ForkManager.after_fork_child` hook that
-calls `discard!` in each worker: the inherited socket is redirected to `/dev/null`, and any
-later use of the adapter in the worker raises `DiscardedError`. New adapters should follow
-the same pattern. The discard mechanism itself is library-specific — mysql2 has
-`automatic_close = false`, trilogy has a native `discard!`. To check whether a library
-needs one at all: connect, fork an empty child that exits normally, wait for it, and query
-again from the parent (see the fork-safety specs in `postgres_spec.rb`).
+Every fork goes through `ForkServer.fork`, which raises when the process has a second thread or an
+open connection. The rule for adapters is simple: open connections in the worker (through
+`step_args`), never before a fork, and close them in the source's `cleanup`. A new adapter
+registers its connection with `ForkServer.track` and `ForkServer.untrack`, like
+`Adapter::Postgres` does, so a connection left open at a fork fails loudly. The fork server's
+specs are in `gems/core/spec/lib/common/fork_server_spec.rb` and
+`gems/core/spec/lib/conversion/fork_server_failures_spec.rb`.
 
 ### Partitioning large steps
 
@@ -94,9 +94,9 @@ def items
 end
 ```
 
-The framework does the rest. Before forking, it asks the adapter for the chunk
+The framework does the rest. Before the workers start, it asks the adapter for the chunk
 boundaries — evenly sized chunks over a numeric key, or a sorted-key scan for a
-text/UUID/composite key. It then forks no more workers than the step may use, and
+text/UUID/composite key. It then starts no more workers than the step may use, and
 there are usually more chunks than workers. Each worker keeps claiming chunks from
 a shared queue and reads each chunk's `[lower, upper)` slice (that's what
 `partition_slice` expands to) into its own SQLite shard. The shards are merged back

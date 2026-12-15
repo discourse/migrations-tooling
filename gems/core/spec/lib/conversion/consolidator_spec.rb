@@ -9,10 +9,9 @@ RSpec.describe Migrations::Conversion::Consolidator do
       tables: %w[topics config schema_migrations],
     )
   end
-  let(:fork_mutex) { Mutex.new }
 
   it "merges every enqueued shard into the run connection and discards each" do
-    consolidator = described_class.new(shard_manager, connection, fork_mutex)
+    consolidator = described_class.new(shard_manager, connection)
     consolidator.enqueue(%w[a.db b.db])
     consolidator.enqueue(%w[c.db])
     errors = consolidator.drain
@@ -46,7 +45,7 @@ RSpec.describe Migrations::Conversion::Consolidator do
       dedupe_tables: anything,
     ).and_raise(boom)
 
-    consolidator = described_class.new(shard_manager, connection, fork_mutex)
+    consolidator = described_class.new(shard_manager, connection)
     consolidator.enqueue(%w[bad.db])
     errors = consolidator.drain
 
@@ -69,7 +68,7 @@ RSpec.describe Migrations::Conversion::Consolidator do
       %w[upload_sources topics fake_things config schema_migrations],
     )
 
-    consolidator = described_class.new(shard_manager, connection, fork_mutex)
+    consolidator = described_class.new(shard_manager, connection)
     consolidator.enqueue(%w[a.db])
     consolidator.drain
 
