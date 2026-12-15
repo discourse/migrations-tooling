@@ -261,6 +261,12 @@ plugins:
       - discourse_workflows_workflow_versions
       - discourse_workflows_workflows
     columns: {}
+  documentation:
+    tables:
+      - doc_categories_indexes
+      - doc_categories_sidebar_links
+      - doc_categories_sidebar_sections
+    columns: {}
   live:
     tables:
       - live_co_presences
@@ -278,12 +284,12 @@ plugins:
     columns: {}
 plugin_checksums:
   automation: d168107063ed75d7e568f1c1250866f8
-  blog: d1e701a8333942468164024432bcb68e
-  boards: b1410e9ce903ab8c722282afd4cf5b9f
-  chat: 61e1a7d36c72cfba569044beb278bb59
+  blog: 2b9a3f39551aeca5e3d3e14a3537989b
+  boards: 0a16e711473698c4aa6dc6462280b5cd
+  chat: 50f5955c6084a571bf079869537365a8
   discourse-adplugin: 72e1b61f69b5213fb693e340da144855
   discourse-affiliate: '08c6e1a851441a082e9be9ddddc63910'
-  discourse-ai: 18606994be81afaf6ff9e3379bb5e795
+  discourse-ai: d968c08fb8342db9901fd56d902cbf73
   discourse-assign: 7a7a36e8ac0214e8a6aca1a1ed9899aa
   discourse-cakeday: a5bb91366c8dc8d267088eb0c2679187
   discourse-captcha: 9c98c6231f69399ad711b7ef2b858d87
@@ -312,6 +318,7 @@ plugin_checksums:
   discourse-user-notes: 4c1e04fac5708b51c1b09bd8ed0d786c
   discourse-workflows: 2993cc8b79c67f0b8cd0914850c3ae26
   discourse-zendesk-plugin: b78b305590ffedda38455574a19fdd38
+  documentation: 67952951eaf5a84b7e3d6d146f33c5c9
   live: 566737bd0eefbb90ee8a468e690bddff
   poll: e481f2cfa0e7c22778dee12a1e9c33c6
   styleguide: 0fd92e5ef0c99ee047f206961a587544

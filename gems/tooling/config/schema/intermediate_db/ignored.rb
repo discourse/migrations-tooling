@@ -24,6 +24,7 @@ Migrations::Tooling::Schema.ignored do
   plugin :discourse_templates, "Not migrated yet"
   plugin :discourse_topic_voting, "Not migrated yet"
   plugin :discourse_workflows, "Not migrated yet"
+  plugin :documentation, "Not migrated yet"
   plugin :poll, "Not migrated yet"
 
   # Core tables excluded from the intermediate database
@@ -176,6 +177,7 @@ Migrations::Tooling::Schema.ignored do
          :backup_metadata,
          :badge_types,
          :bookmarks,
+         :bot_role_grants,
          :browser_pageview_crawler_daily_rollups,
          :browser_pageview_event_scores,
          :browser_pageview_event_scores_backup,
