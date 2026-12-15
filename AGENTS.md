@@ -9,6 +9,13 @@ README (conventions, gotchas, do/don't notes for automated contributors).
 
 ## Gotchas
 
+- **Pass the plugin load path to Ruby subprocesses.** Inside Discourse the plugin
+  gems are activated outside Bundler. A fresh Ruby process sees core's bundle.
+  When the child needs a plugin gem, pass
+  `{ "RUBYLIB" => $LOAD_PATH.join(File::PATH_SEPARATOR) }` as the environment to
+  `Open3` or `Process.spawn`, or activate the plugin gems in the child.
+  See `MarkdownEngine::Bundle.build_in_subprocess` for a working example.
+
 - **Preserve source user IDs when possible.** Keep creator/owner user IDs as optional
   IntermediateDB attributes when the destination table supports them. The importer
   should map a supplied ID and fall back to the system user when it is absent or
