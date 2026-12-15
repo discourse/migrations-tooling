@@ -37,7 +37,10 @@ module Migrations
         processor do
           def setup
             @upload_creator =
-              UploadCreator.new(column_prefix: "upload", upload_type: "custom_emoji")
+              UploadCreator.new(
+                column_prefix: "upload",
+                upload_type: Enums::UploadType::CUSTOM_EMOJI,
+              )
           end
 
           def process(item)

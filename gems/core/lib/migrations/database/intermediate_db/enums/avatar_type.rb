@@ -1,0 +1,20 @@
+# frozen_string_literal: true
+
+# This file is auto-generated from the IntermediateDB schema. To make changes,
+# update the configuration files in "gems/tooling/config/schema/" and then run
+# `bin/disco schema generate` to regenerate this file.
+
+module Migrations
+  module Database
+    module IntermediateDB
+      module Enums
+        module AvatarType
+          extend Migrations::Enum
+
+          CUSTOM = 1
+          GRAVATAR = 2
+        end
+      end
+    end
+  end
+end

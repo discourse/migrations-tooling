@@ -473,13 +473,13 @@ CREATE INDEX idx_topics_slug ON topics (slug);
 
 CREATE TABLE upload_sources
 (
-    id          TEXT         NOT NULL PRIMARY KEY,
+    id          TEXT      NOT NULL PRIMARY KEY,
     data        BLOB,
     description TEXT,
-    filename    TEXT         NOT NULL,
+    filename    TEXT      NOT NULL,
     origin      TEXT,
     path        TEXT,
-    type        ENUM_INTEGER,
+    type        ENUM_TEXT,
     url         TEXT,
     user_id     NUMERIC
 );
@@ -630,14 +630,14 @@ CREATE TABLE user_suspensions
 
 CREATE TABLE users
 (
-    original_id               NUMERIC   NOT NULL PRIMARY KEY,
+    original_id               NUMERIC      NOT NULL PRIMARY KEY,
     active                    BOOLEAN,
     admin                     BOOLEAN,
     approved                  BOOLEAN,
     approved_at               DATETIME,
     approved_by_id            NUMERIC,
-    avatar_type               INTEGER,
-    created_at                DATETIME  NOT NULL,
+    avatar_type               ENUM_INTEGER,
+    created_at                DATETIME     NOT NULL,
     date_of_birth             DATE,
     first_seen_at             DATETIME,
     flair_group_id            NUMERIC,
@@ -655,9 +655,9 @@ CREATE TABLE users
     silenced_till             DATETIME,
     staged                    BOOLEAN,
     title                     TEXT,
-    trust_level               INTEGER   NOT NULL,
+    trust_level               INTEGER      NOT NULL,
     uploaded_avatar_id        TEXT,
-    username                  TEXT      NOT NULL,
+    username                  TEXT         NOT NULL,
     views                     INTEGER
 );
 

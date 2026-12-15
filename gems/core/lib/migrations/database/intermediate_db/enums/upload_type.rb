@@ -11,10 +11,10 @@ module Migrations
         module UploadType
           extend Migrations::Enum
 
-          AVATAR = 0
-          CARD_BACKGROUND = 1
-          CUSTOM_EMOJI = 2
-          PROFILE_BACKGROUND = 3
+          AVATAR = "avatar"
+          CARD_BACKGROUND = "card_background"
+          CUSTOM_EMOJI = "custom_emoji"
+          PROFILE_BACKGROUND = "profile_background"
         end
       end
     end

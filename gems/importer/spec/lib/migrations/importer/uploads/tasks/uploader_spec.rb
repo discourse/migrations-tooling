@@ -27,6 +27,18 @@ RSpec.describe Migrations::Importer::Uploads::Tasks::Uploader do
     allow(Migrations::Database::FilesDB::Download).to receive(:create)
   end
 
+  it "passes current and legacy upload types to the workers" do
+    db = instance_double(Migrations::Database::Connection)
+    uploader.instance_variable_set(:@intermediate_db, db)
+    uploader.instance_variable_set(:@output_existing_ids, Set.new)
+    allow(db).to receive(:query) do |_sql, &emit|
+      [0, "2", "avatar", nil].each_with_index { |type, id| emit.call({ id:, type: }) }
+    end
+    pending = []
+    uploader.produce(emit_work: pending.method(:<<), emit_result: nil)
+    expect(pending.pluck(:type)).to eq(["avatar", "custom_emoji", "avatar", nil])
+  end
+
   describe "#write (dedup by FilesDB upload ID)" do
     def result_for(source_id, upload_id)
       {
