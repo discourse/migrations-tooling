@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "open3"
+
 RSpec.describe Migrations::Converters do
   let(:root_path) { Dir.mktmpdir }
   let(:converters_path) { File.join(root_path, "converters") }
@@ -48,6 +50,36 @@ RSpec.describe Migrations::Converters do
 
       expect { all }.to raise_error(StandardError, /Duplicate converter name found: foo/)
     end
+  end
+
+  it "runs a private converter with a step in a collapsed directory" do
+    converter = File.join(private_path, "sample")
+    FileUtils.mkdir_p(File.join(converter, "steps"))
+    File.write(File.join(converter, "settings.yml"), "{}")
+    File.write(File.join(converter, "converter.rb"), <<~RUBY)
+      class Migrations::Converters::Sample::Converter < Migrations::Conversion::Base
+        def run(**)
+          puts Migrations::Converters::Sample::Greeting.message
+        end
+      end
+    RUBY
+    File.write(File.join(converter, "steps/greeting.rb"), <<~RUBY)
+      class Migrations::Converters::Sample::Greeting
+        def self.message = "hello from the private converter"
+      end
+    RUBY
+
+    output, status =
+      Open3.capture2e(
+        { "MIGRATIONS_PRIVATE_CONVERTERS_PATH" => private_path, "DISCO_STANDALONE" => "1" },
+        RbConfig.ruby,
+        File.join(MigrationsTooling::PLUGIN_ROOT, "bin/disco"),
+        "convert",
+        "sample",
+      )
+
+    expect(status).to be_success, output
+    expect(output).to include("hello from the private converter")
   end
 
   describe ".names" do
