@@ -10,6 +10,16 @@ RSpec.describe Migrations::Importer::Uploads::Downloader do
 
   after { FileUtils.remove_entry(cache_path) }
 
+  describe "#initialize" do
+    it "creates a missing cache directory" do
+      nested = File.join(cache_path, "nested", "downloads")
+
+      described_class.new(cache_path: nested, downloads: {})
+
+      expect(File.directory?(nested)).to be(true)
+    end
+  end
+
   describe "#download" do
     it "reuses a cached download when its filename is known" do
       id = "abc/123="
