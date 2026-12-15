@@ -119,6 +119,7 @@ jobs:
           bundle config set --local path vendor/bundle
           bundle config set --local deployment true
           bundle config set --local without development
+          bundle config set --local with generic_import
           bundle install --jobs $(($(nproc) - 1))
           # The :discourse specs run without Rails, with the plugin's own Gemfile.
           BUNDLE_GEMFILE="$PLUGIN_DIR/Gemfile" bundle install --jobs $(($(nproc) - 1))
@@ -131,6 +132,11 @@ jobs:
         run: |
           bin/rake db:create
           script/silence_successful_output bin/rake db:migrate
+
+      - name: Test content transfers
+        run: |
+          bin/rspec "$PLUGIN_DIR/spec/scripts"
+          "$PLUGIN_DIR/bin/disco" cache restore --help
 
       - name: Run all schema and converter checks (disco check)
         run: $PLUGIN_DIR/bin/disco check

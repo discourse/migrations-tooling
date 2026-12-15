@@ -15,7 +15,7 @@ The command framework comes from the `discourse-disco-cli` gem and the progress 
 
 ## Command line interface
 
-`bin/disco` is the only launcher. Run it without arguments, or with `--help`, for the list of
+Run `bin/disco` without arguments, or with `--help`, for the list of
 commands:
 
 ```bash
@@ -27,7 +27,7 @@ It runs in one of two modes, depending on where the plugin is:
 - **Inside Discourse** (`<discourse>/plugins/migrations-tooling`): it boots Rails with core's
   Gemfile first, which also loads the plugin's gems. All commands work.
 - **Standalone** (anywhere else, or with `DISCO_STANDALONE=1`): it uses the plugin's Gemfile and
-  doesn't boot Rails. Commands that need Rails (`import`, `upload`, `schema`, `check`) and
+  doesn't boot Rails. Commands that need Rails (`cache`, `import`, `upload`, `schema`, `check`) and
   converters that need Discourse's files (`convert discourse`) refuse to run.
 
 The plugin can also be a symlink in `plugins/`. Core's `script/disco` and
@@ -36,6 +36,14 @@ called by a path that goes through the symlink. When you run `bin/disco` from th
 itself, set `DISCOURSE_ROOT` to the Discourse install.
 
 The commands are registered in `disco/register.rb`.
+
+## Recovering translations
+
+Use [the content cache](docs/content-cache.md) to recover translations from the previous
+site after a backup restore or transfer them between sites. From the Discourse root, preview
+a restore with `script/disco cache restore --from-backup --dry-run`. On older releases such as
+`release/2026.11`, run `scripts/content_cache.rb` with the site's Rails runner from an external
+checkout. Direct recovery needs no plugin installation or additional gems.
 
 ## Converters
 
@@ -156,6 +164,13 @@ with `MIGRATIONS_RAILS=1`:
 
 ```bash
 cd gems/<gem> && MIGRATIONS_RAILS=1 ../../bin/rspec --tag rails
+```
+
+The content cache specs run with Discourse's test helpers. Run the following from the
+Discourse root with the `generic_import` bundle group enabled to cover SQLite transfers too.
+
+```bash
+LOAD_PLUGINS=1 bin/rspec plugins/migrations-tooling/spec/scripts
 ```
 
 ### Linting
