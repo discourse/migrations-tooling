@@ -11,7 +11,9 @@ module MigrationsTooling
         return print_usage if @options[:help]
 
         require_relative "../scripts/content_cache/transfer"
-        execute(BulkImport::ContentCache.new).each { |key, count| puts "#{key}: #{count}" }
+        execute(BulkImport::ContentCache.new(progress: $stderr)).each do |key, count|
+          puts "#{key}: #{count}"
+        end
       end
     end
 
@@ -45,6 +47,9 @@ module MigrationsTooling
       def execute(cache)
         require_positional!(cache_path, "cache_path")
         cache.export(cache_path, from_backup: @options[:from_backup])
+      rescue Interrupt
+        warn "Export interrupted."
+        exit 130
       end
     end
 

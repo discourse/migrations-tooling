@@ -298,6 +298,91 @@ RSpec.describe BulkImport::ContentCache do
     end
 
     describe "exporting translations after a restore" do
+      it "streams several batches, retaining locale-only posts and rejecting duplicates across batches" do
+        snapshot_previous_site
+        DB.exec(<<~SQL)
+          INSERT INTO backup.posts (id, raw, locale, version)
+          SELECT 1000000 + i, 'Post ' || i, 'en', 1 FROM generate_series(1, 1003) i
+        SQL
+        DB.exec(<<~SQL)
+          INSERT INTO backup.post_custom_fields (id, post_id, name, value)
+          SELECT 1000000 + i, 1000000 + i, 'import_id',
+                 CASE WHEN i = 1003 THEN 'post-1' ELSE 'extra-' || i END
+            FROM generate_series(1, 1003) i
+        SQL
+        # The two locales for this post are rows 1,000 and 1,001 of the cursor.
+        DB.exec(<<~SQL)
+          INSERT INTO backup.post_localizations
+            (id, post_id, post_version, locale, raw, localizer_user_id, created_at, updated_at)
+          VALUES (1000001, 1000999, 1, 'fr', 'Bonjour', -1, NOW(), NOW()),
+                 (1000002, 1000999, 1, 'de', 'Hallo', -1, NOW(), NOW())
+        SQL
+        output = StringIO.new
+        cache = described_class.new(progress: output)
+
+        expect(cache.export(@cache_path, from_backup: true)).to include(
+          ambiguous_post_mappings: 2,
+          exported_posts: 1002,
+          exported_post_translations: 2,
+          exported_topic_translations: 1,
+        )
+        expect(output.string).to include(
+          "Exporting posts",
+          "Exporting topics",
+          "100%",
+          "Indexing export",
+        )
+        expect(output.string).not_to include("\e[")
+        SQLite3::Database.open(@cache_path, readonly: true) do |db|
+          expect(db.get_first_value("SELECT COUNT(*) FROM entries WHERE kind = 'post'")).to eq(1002)
+          payload =
+            db.get_first_value("SELECT payload FROM entries WHERE original_id = 'extra-1002'")
+          expect(JSON.parse(payload)).to eq("locale" => "en", "translations" => [])
+          split = db.get_first_value("SELECT payload FROM entries WHERE original_id = 'extra-999'")
+          expect(JSON.parse(split).fetch("translations").pluck("locale")).to contain_exactly(
+            "fr",
+            "de",
+          )
+        end
+        expect(cache.stats(@cache_path)).to include(exported_topic_translations: 1)
+      end
+
+      it "exports all current translations but skips stale versions and records without a locale or translation" do
+        post.update_column(:locale, nil)
+        Fabricate(:post_localization, post:, locale: "es")
+        Fabricate(:post_localization, post:, locale: "de", post_version: post.version - 1)
+        PostCustomField.create!(
+          post: Fabricate(:post, locale: nil),
+          name: "import_id",
+          value: "empty",
+        )
+        snapshot_previous_site
+        cache = described_class.new
+
+        expect(cache.export(@cache_path, from_backup: true)).to include(
+          exported_posts: 1,
+          exported_post_translations: 2,
+          stale_translations: 1,
+        )
+        clear_translations
+        cache.import(@cache_path)
+        expect(post.localizations.reload.pluck(:locale)).to contain_exactly("fr", "es")
+      end
+
+      it "excludes deleted sources and ambiguous mappings on the same record" do
+        snapshot_previous_site
+        DB.exec("UPDATE backup.posts SET deleted_at = NOW()")
+        DB.exec(<<~SQL)
+          INSERT INTO backup.topic_custom_fields (id, topic_id, name, value)
+          VALUES (1000000, #{post.topic_id}, 'import_id', 'different')
+        SQL
+        expect(described_class.new.export(@cache_path, from_backup: true)).to include(
+          ambiguous_topic_mappings: 2,
+          exported_post_translations: 0,
+          exported_topic_translations: 0,
+        )
+      end
+
       it "reads the previous site's translations and user mappings and imports only into the restored site" do
         source_user = Fabricate(:user)
         mapping = UserCustomField.create!(user: source_user, name: "import_id", value: "translator")
@@ -561,6 +646,17 @@ RSpec.describe BulkImport::ContentCache do
         ["fr", destination_user.id],
         ["de", Discourse::SYSTEM_USER_ID],
       )
+    end
+
+    it "preserves the previous export when a duplicate crosses SQLite insert batches" do
+      export_cache
+      original = Digest::SHA256.file(@cache_path).hexdigest
+      expect do
+        described_class::Store.write(@cache_path, {}) do |store|
+          401.times { |i| store.put("post", (i % 400).to_s, "hash", { "translations" => [] }) }
+        end
+      end.to raise_error(SQLite3::ConstraintException)
+      expect(Digest::SHA256.file(@cache_path).hexdigest).to eq(original)
     end
 
     it "preserves the previous file when a replacement export fails" do

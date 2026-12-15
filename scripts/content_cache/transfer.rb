@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
+require_relative "backup_rows"
 require_relative "urls"
+require_relative "progress"
 
 module BulkImport
   class ContentCache
@@ -52,6 +54,10 @@ module BulkImport
     ].freeze
     BATCH_SIZE = 1000
 
+    def initialize(progress: nil)
+      @progress_output = progress
+    end
+
     def validate_import!(path)
       Store.read(path)
     end
@@ -63,12 +69,10 @@ module BulkImport
         # The running application knows only the restored site's URLs and renderer.
         metadata.merge!("translations_only" => true, "urls" => {})
         validate_backup!
-        with_backup_schema do
-          Store.write(path, metadata) { |store| export_records(store, translations_only: true) }
-        end
+        with_backup_schema { export_records(path, metadata, from_backup: true) }
       else
         metadata.merge!("urls" => url_bases, "renderer" => renderer)
-        Store.write(path, metadata) { |store| export_records(store, translations_only: false) }
+        export_records(path, metadata, from_backup: false)
       end
       @counts
     end
@@ -79,8 +83,9 @@ module BulkImport
       @urls = Urls.new({}, url_bases)
       @renderer_matches = false
       with_import(dry_run:) do
-        restore_backup_records(Post, dry_run:)
-        restore_backup_records(Topic, dry_run:)
+        each_model(dry_run ? "Previewing" : "Restoring") do |model, step|
+          restore_backup_records(model, step, dry_run:)
+        end
       end
       @counts
     end
@@ -133,11 +138,24 @@ module BulkImport
 
     private
 
+    def each_model(action)
+      Progress.report(@progress_output) do |reporter|
+        [Post, Topic].each do |model|
+          step = reporter&.start_step("#{action} #{model.table_name}")
+          begin
+            yield model, step
+          ensure
+            step&.finish
+          end
+        end
+      end
+    end
+
     def initialize_export
       @counts = Hash.new(0)
       @counts[:exported_post_translations] = 0
       @counts[:exported_topic_translations] = 0
-      @localizer_import_ids = {}
+      @localizer_import_ids = nil
     end
 
     def with_import(dry_run:, &block)
@@ -187,25 +205,23 @@ module BulkImport
 
     # Materialize a batch of plain values before leaving the read-only schema.
     # No association can lazily load from the destination while reading the source.
-    def restore_backup_records(model, dry_run:)
+    def restore_backup_records(model, step, dry_run:)
       kind = model.model_name.singular
       destination = mapped_fields(model, :value, "#{kind}_id").to_h
       source_ids = with_backup_schema { mapped_fields(model, :id) }
       @counts[:"unmatched_#{kind}_translations"] = 0 if dry_run
+      progress = step&.begin_progress(max_progress: source_ids.size)
       source_ids.each_slice(BATCH_SIZE) do |ids|
         entries =
           with_backup_schema do
-            scope = export_scope(model, translations_only: true)
             batch = {}
-            each_in_batch(scope, ids) do |record, original_id|
-              payload = export_payload(record, translations_only: true)
-              next unless payload
-
+            rows = BackupRows.new(model).for_ids(ids)
+            each_backup_entry(model, rows) do |original_id, hash, payload|
               if dry_run
                 @counts[:"unmatched_#{kind}_translations"] += payload.fetch("translations").size
               end
               if (id = destination[original_id])
-                batch[id] = [source_hash(record), payload]
+                batch[id] = [hash, payload]
               end
             end
             batch
@@ -220,24 +236,23 @@ module BulkImport
               restore_translations(record, payload, dry_run:)
             end
           end
+        progress&.update(increment_by: ids.size)
       end
     end
 
     def import_records(store, metadata, dry_run:)
       excerpts = {}
-      each_matching(store, Post, dry_run:) do |post, payload|
-        unless metadata["translations_only"]
-          if dry_run
-            preview_excerpt(post, payload, excerpts) if post.is_first_post?
-          else
-            restore_cooked(post, payload)
+      each_model(dry_run ? "Previewing" : "Importing") do |model, step|
+        each_matching(store, model, step, dry_run:, excerpts:) do |record, payload|
+          if model == Post && !metadata["translations_only"]
+            if dry_run
+              preview_excerpt(record, payload, excerpts) if record.is_first_post?
+            else
+              restore_cooked(record, payload)
+            end
           end
+          restore_translations(record, payload, dry_run:)
         end
-        restore_translations(post, payload, dry_run:)
-      end
-
-      each_matching(store, Topic, dry_run:, excerpts:) do |topic, payload|
-        restore_translations(topic, payload, dry_run:)
       end
     end
 
@@ -253,42 +268,93 @@ module BulkImport
         end
     end
 
-    def export_records(store, translations_only:)
-      [Post, Topic].each do |model|
-        kind = model.model_name.singular
-        each_mapped(export_scope(model, translations_only:)) do |record, original_id|
-          payload = export_payload(record, translations_only:)
-          next unless payload
+    def export_records(path, metadata, from_backup:)
+      Store.write(path, metadata) do |store|
+        each_model("Exporting") do |model, step|
+          kind = model.model_name.singular
+          step&.notice("Checking import IDs")
+          write =
+            lambda do |original_id, hash, payload|
+              store.put(kind, original_id, hash, payload)
+              @counts[:"exported_#{kind}s"] += 1
+            end
 
-          store.put(kind, original_id, source_hash(record), payload)
-          @counts[:"exported_#{kind}s"] += 1
+          if from_backup
+            each_backup_entry(model, BackupRows.new(model).stream(step), &write)
+          else
+            scope =
+              (
+                if model == Post
+                  Post.includes(:user, :uploads, localizations: :uploads)
+                else
+                  Topic.includes(:localizations, :first_post)
+                end
+              )
+            each_mapped(scope, step:) do |record, original_id|
+              write.call(original_id, source_hash(record), export_payload(record))
+            end
+          end
         end
+        @progress_output&.puts("Indexing export...")
       end
     end
 
-    def export_scope(model, translations_only:)
-      return Topic.includes(:localizations, :first_post) if model == Topic
-      if translations_only
-        Post.select(:id, :raw, :version, :locale).includes(:localizations)
-      else
-        Post.includes(:user, :uploads, localizations: :uploads)
-      end
+    # Group across cursor fetches, since a record's locales can span two batches.
+    def each_backup_entry(model, rows)
+      post = model == Post
+      ambiguous = :"ambiguous_#{model.model_name.singular}_mappings"
+      @counts[ambiguous] = 0 unless @counts.key?(ambiguous)
+      rows
+        .chunk { |row| row.fetch("record_id") }
+        .each do |_id, group|
+          source = group.first
+          unless source["original_id"]
+            @counts[ambiguous] += group.size
+            next
+          end
+
+          translations =
+            group.filter_map do |row|
+              next if row["locale"].nil?
+              if post && row["post_version"] != source["version"]
+                @counts[:stale_translations] += 1
+                next
+              end
+              translation_attributes(row, post:)
+            end
+          locale = source["source_locale"]
+          next if translations.empty? && locale.blank?
+
+          hash =
+            if post
+              digest(source["source_raw"])
+            else
+              digest(source["source_title"], source["source_excerpt"], source["source_raw"])
+            end
+          yield source["original_id"], hash, { "locale" => locale, "translations" => translations }
+        end
     end
 
-    def export_payload(record, translations_only:)
-      include_cooked = record.is_a?(Post) && !translations_only
+    def export_payload(record)
+      post = record.is_a?(Post)
       translations =
         record.localizations.filter_map do |localization|
-          if record.is_a?(Post) && localization.post_version != record.version
+          if post && localization.post_version != record.version
             @counts[:stale_translations] += 1
             next
           end
-          translation_payload(localization, include_cooked:)
+          attributes = translation_attributes(localization.attributes, post:)
+          next unless attributes
+
+          if post
+            attributes["cooked"] = localization.cooked
+            attributes["uploads"] = upload_dependencies(localization)
+          end
+          attributes
         end
-      return if translations_only && translations.empty? && record.locale.blank?
 
       payload = { "locale" => record.locale, "translations" => translations }
-      if include_cooked
+      if post
         payload.merge!(
           "cooked" => record.cooked,
           "baked_version" => record.baked_version,
@@ -312,14 +378,15 @@ module BulkImport
       dry_run ? scope.includes(:localizations) : scope
     end
 
-    def each_matching(store, model, dry_run:, excerpts: nil)
+    def each_matching(store, model, step, dry_run:, excerpts:)
       kind = model.model_name.singular
       if dry_run
         @counts[:"unmatched_#{kind}_translations"] = @counts.fetch(:"exported_#{kind}_translations")
       end
-      each_mapped(import_scope(model, dry_run:)) do |record, original_id|
+      each_mapped(import_scope(model, dry_run:), step:) do |record, original_id|
         # Importing cached first posts refreshes the excerpt before topic matching.
-        record.excerpt = excerpts[record.id] if dry_run && excerpts&.key?(record.id)
+        record.excerpt = excerpts[record.id] if dry_run && model == Topic &&
+          excerpts.key?(record.id)
         hash = source_hash(record)
         payload = store.get(kind, original_id, hash)
         apply_match(record, hash, payload, dry_run:) { yield record, payload }
@@ -374,9 +441,13 @@ module BulkImport
       mappings
     end
 
-    def each_mapped(scope, &block)
+    def each_mapped(scope, step:, &block)
       field_ids = mapped_fields(scope.model, :id)
-      field_ids.each_slice(BATCH_SIZE) { |ids| each_in_batch(scope, ids, &block) }
+      progress = step&.begin_progress(max_progress: field_ids.size)
+      field_ids.each_slice(BATCH_SIZE) do |ids|
+        each_in_batch(scope, ids, &block)
+        progress&.update(increment_by: ids.size)
+      end
     end
 
     def each_in_batch(scope, ids)
@@ -443,8 +514,8 @@ module BulkImport
       end
     end
 
-    def translation_payload(localization, include_cooked: false)
-      user_id = localization.localizer_user_id
+    def translation_attributes(localization, post:)
+      user_id = localization["localizer_user_id"]
       attribution =
         if user_id == Discourse::SYSTEM_USER_ID
           { "system" => true }
@@ -456,16 +527,12 @@ module BulkImport
         @counts[:unmapped_localizers] += 1
         return
       end
-      if localization.is_a?(PostLocalization)
+      if post
         @counts[:exported_post_translations] += 1
       else
         @counts[:exported_topic_translations] += 1
       end
-      attributes = localization.attributes.slice("locale", "raw", "title", "excerpt")
-      if include_cooked
-        attributes["cooked"] = localization.cooked
-        attributes["uploads"] = upload_dependencies(localization)
-      end
+      attributes = localization.slice("locale", "raw", "title", "excerpt")
       # JSON would serialize the times with `to_s`, which drops the fractional seconds.
       %w[created_at updated_at].each do |field|
         attributes[field] = localization[field]&.utc&.iso8601(6)
@@ -473,15 +540,34 @@ module BulkImport
       attributes.merge("localizer" => attribution)
     end
 
+    # System-only exports never need user mappings. Otherwise check the
+    # translators together, including conflicts with non-translating users.
     def localizer_import_id(user_id)
-      return @localizer_import_ids[user_id] if @localizer_import_ids.key?(user_id)
+      @localizer_import_ids ||= load_localizer_import_ids
+      @localizer_import_ids[user_id]
+    end
 
+    def load_localizer_import_ids
+      ids =
+        PostLocalization.distinct.pluck(:localizer_user_id) |
+          TopicLocalization.distinct.pluck(:localizer_user_id)
+      ids.delete(Discourse::SYSTEM_USER_ID)
       fields = UserCustomField.where(name: "import_id")
-      values = fields.where(user_id:).pluck(:value)
-      @localizer_import_ids[user_id] = if values.one? && values.first.present? &&
-           fields.where(value: values.first).one?
-        values.first
-      end
+      mappings =
+        fields
+          .where(user_id: ids)
+          .group(:user_id)
+          .having("COUNT(*) = 1")
+          .pluck(:user_id, Arel.sql("MIN(value)"))
+          .to_h
+      unique =
+        fields
+          .where(value: mappings.values)
+          .group(:value)
+          .having("COUNT(*) = 1")
+          .pluck(:value)
+          .to_set
+      mappings.select { |_id, value| value.present? && unique.include?(value) }
     end
 
     def localizer_id(translation)

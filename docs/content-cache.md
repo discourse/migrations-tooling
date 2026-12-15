@@ -88,6 +88,26 @@ use this export command instead. Import the file with the same commands below.
 bin/rails runner "$cache" export --from-backup /shared/content.db
 ```
 
+The terminal shows progress for posts and topics separately. Percentages
+track import mappings scanned, including skipped records. The initial import
+ID check can take time before the first percentage appears. After both
+phases, the exporter builds the lookup index and publishes the completed file.
+Progress goes to standard error. Redirected output uses plain lines, so you
+can save the final counts from standard output separately.
+
+If a backup export spends 15 seconds on the same batch or query, it prints
+the current phase, elapsed time and PostgreSQL backend PID. To check for a
+lock wait, use that PID in a second database session.
+
+```sql
+SELECT state, wait_event_type, wait_event, pg_blocking_pids(pid)
+FROM pg_stat_activity
+WHERE pid = 12345;
+```
+
+Ctrl-C stops an export. The previous completed file stays in place until
+the replacement is complete. Rerunning the command starts a new export.
+
 Check the export counts and copy the completed SQLite file to the destination.
 Use a separate file per project. A successful export replaces the previous
 file. Treat it as a private backup because it contains rendered content and

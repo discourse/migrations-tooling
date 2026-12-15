@@ -17,7 +17,7 @@ end
 command, *args = ARGV
 from_backup = args.delete("--from-backup") if %w[export restore].include?(command)
 dry_run = args.delete("--dry-run") if %w[import restore].include?(command)
-cache = BulkImport::ContentCache.new
+cache = BulkImport::ContentCache.new(progress: $stderr)
 if command == "restore"
   abort usage unless from_backup && args.empty?
   counts = cache.restore_from_backup(dry_run: !!dry_run)
@@ -27,7 +27,12 @@ else
   counts =
     case command
     when "export"
-      cache.export(path, from_backup: !!from_backup)
+      begin
+        cache.export(path, from_backup: !!from_backup)
+      rescue Interrupt
+        warn "Export interrupted."
+        exit 130
+      end
     when "stats"
       cache.stats(path)
     when "import"
