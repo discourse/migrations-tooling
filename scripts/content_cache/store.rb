@@ -80,7 +80,7 @@ module BulkImport
       end
 
       # Keep only integer IDs in a temporary B-tree, never in the published file.
-      # A translated record can occur once per language and again for its locale.
+      # A translated record can occur once per language.
       class Candidates
         INSERT = "INSERT OR IGNORE INTO candidates SELECT value FROM json_each(?)"
 
@@ -112,15 +112,32 @@ module BulkImport
       end
 
       def translation_counts
-        counts = @db.execute(<<~SQL).to_h
-          SELECT kind, SUM(json_array_length(payload, '$.translations'))
-          FROM entries
-          GROUP BY kind
-        SQL
         {
-          exported_post_translations: counts.fetch("post", 0),
-          exported_topic_translations: counts.fetch("topic", 0),
+          exported_post_translations: totals("post").last,
+          exported_topic_translations: totals("topic").last,
         }
+      end
+
+      # Count records for progress separately from the number of translations.
+      def totals(kind)
+        @db.get_first_row(<<~SQL, [kind])
+          SELECT COUNT(*), COALESCE(SUM(n), 0)
+          FROM (SELECT json_array_length(payload, '$.translations') AS n FROM entries WHERE kind = ?)
+          WHERE n > 0
+        SQL
+      end
+
+      # Older files also contain entries with only a locale or cooked HTML.
+      def each_translated_batch(kind)
+        sql = <<~SQL
+          SELECT original_id, source_hash, payload FROM entries
+          WHERE kind = ? AND json_array_length(payload, '$.translations') > 0
+        SQL
+        @db.query(sql, [kind]) do |rows|
+          rows.each_slice(BATCH_SIZE) do |batch|
+            yield batch.to_h { |id, hash, payload| [[id, hash], JSON.parse(payload)] }
+          end
+        end
       end
 
       def put(kind, original_id, source_hash, payload)
@@ -138,15 +155,6 @@ module BulkImport
           @db.execute("INSERT INTO entries VALUES #{placeholders}", @pending)
         end
         @pending.clear
-      end
-
-      def get(kind, original_id, source_hash)
-        payload =
-          @db.get_first_value(
-            "SELECT payload FROM entries WHERE kind = ? AND original_id = ? AND source_hash = ?",
-            [kind, original_id, source_hash],
-          )
-        JSON.parse(payload) if payload
       end
     end
   end

@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require_relative "backup_rows"
+require_relative "translated_records"
 require_relative "urls"
 require_relative "progress"
 
@@ -102,7 +102,6 @@ module BulkImport
           !metadata["translations_only"] && Discourse.git_version != "unknown" &&
             metadata.fetch("renderer") == renderer
 
-        @counts.merge!(store.translation_counts) if dry_run
         with_import(dry_run:) { import_records(store, metadata, dry_run:) }
       end
       @counts
@@ -207,52 +206,65 @@ module BulkImport
     # No association can lazily load from the destination while reading the source.
     def restore_backup_records(model, step, dry_run:)
       kind = model.model_name.singular
-      destination = mapped_fields(model, :value, "#{kind}_id").to_h
-      source_ids = with_backup_schema { mapped_fields(model, :id) }
+      source = TranslatedRecords.new(model)
+      destination = ImportIds.new(model)
+      step&.notice("Looking for translations")
+      source_ids = with_backup_schema { source.translated_ids }
       @counts[:"unmatched_#{kind}_translations"] = 0 if dry_run
       progress = step&.begin_progress(max_progress: source_ids.size)
       source_ids.each_slice(BATCH_SIZE) do |ids|
-        entries =
-          with_backup_schema do
-            batch = {}
-            rows = BackupRows.new(model).for_ids(ids)
-            each_backup_entry(model, rows) do |original_id, hash, payload|
-              if dry_run
-                @counts[:"unmatched_#{kind}_translations"] += payload.fetch("translations").size
-              end
-              if (id = destination[original_id])
-                batch[id] = [hash, payload]
-              end
+        entries = {}
+        with_backup_schema do
+          rows = source.backup_rows(source.import_ids.for_records(ids))
+          each_backup_entry(model, rows) do |original_id, hash, payload|
+            if dry_run
+              @counts[:"unmatched_#{kind}_translations"] += payload.fetch("translations").size
             end
-            batch
+            entries[[original_id, hash]] = payload
           end
+        end
 
-        import_scope(model, dry_run:)
-          .where(id: entries.keys)
-          .each do |record|
-            hash, payload = entries.fetch(record.id)
-            payload = nil unless source_hash(record) == hash
-            apply_match(record, hash, payload, dry_run:) do
-              restore_translations(record, payload, dry_run:)
-            end
-          end
-        progress&.update(increment_by: ids.size)
+        each_matching(model, destination, entries, dry_run:, progress:) do |record, payload|
+          restore_translations(record, payload, dry_run:)
+        end
+        progress&.update(increment_by: ids.size - entries.size) if ids.size > entries.size
       end
+      @counts[:"ambiguous_#{kind}_mappings"] = source.import_ids.ambiguous_mappings +
+        destination.ambiguous_mappings
     end
 
     def import_records(store, metadata, dry_run:)
       excerpts = {}
       each_model(dry_run ? "Previewing" : "Importing") do |model, step|
-        each_matching(store, model, step, dry_run:, excerpts:) do |record, payload|
-          if model == Post && !metadata["translations_only"]
-            if dry_run
-              preview_excerpt(record, payload, excerpts) if record.is_first_post?
-            else
-              restore_cooked(record, payload)
-            end
-          end
-          restore_translations(record, payload, dry_run:)
+        kind = model.model_name.singular
+        destination = ImportIds.new(model)
+        step&.notice("Counting translated entries in the file")
+        records, translations = store.totals(kind)
+        if dry_run
+          @counts[:"exported_#{kind}_translations"] = translations
+          @counts[:"unmatched_#{kind}_translations"] = translations
         end
+        progress = step&.begin_progress(max_progress: records)
+        store.each_translated_batch(kind) do |entries|
+          each_matching(
+            model,
+            destination,
+            entries,
+            dry_run:,
+            progress:,
+            excerpts:,
+          ) do |record, payload|
+            if model == Post && !metadata["translations_only"]
+              if dry_run
+                preview_excerpt(record, payload, excerpts) if record.is_first_post?
+              else
+                restore_cooked(record, payload)
+              end
+            end
+            restore_translations(record, payload, dry_run:)
+          end
+        end
+        @counts[:"ambiguous_#{kind}_mappings"] = destination.ambiguous_mappings
       end
     end
 
@@ -278,24 +290,26 @@ module BulkImport
               @counts[:"exported_#{kind}s"] += 1
             end
 
-          if from_backup
-            backup = BackupRows.new(model)
-            backup.each_batch(store, step) { |rows| each_backup_entry(model, rows, &write) }
-            @counts[:"ambiguous_#{kind}_mappings"] = backup.ambiguous_mappings
-          else
-            step&.notice("Checking import IDs")
-            scope =
-              (
+          source = TranslatedRecords.new(model)
+          source.each_batch(store, step) do |mappings|
+            if from_backup
+              each_backup_entry(model, source.backup_rows(mappings), &write)
+            else
+              scope =
                 if model == Post
                   Post.includes(:user, :uploads, localizations: :uploads)
                 else
                   Topic.includes(:localizations, :first_post)
                 end
-              )
-            each_mapped(scope, step:) do |record, original_id|
-              write.call(original_id, source_hash(record), export_payload(record))
+              scope
+                .where(id: mappings.keys)
+                .each do |record|
+                  payload = export_payload(record)
+                  write.call(mappings.fetch(record.id), source_hash(record), payload) if payload
+                end
             end
           end
+          @counts[:"ambiguous_#{kind}_mappings"] = source.import_ids.ambiguous_mappings
         end
         @progress_output&.puts("Indexing export...")
       end
@@ -308,7 +322,6 @@ module BulkImport
 
         translations =
           group.filter_map do |row|
-            next if row["locale"].nil?
             if post && row["post_version"] != source["version"]
               @counts[:stale_translations] += 1
               next
@@ -316,7 +329,7 @@ module BulkImport
             translation_attributes(row, post:)
           end
         locale = source["source_locale"]
-        next if translations.empty? && locale.blank?
+        next if translations.empty?
 
         hash =
           if post
@@ -346,6 +359,8 @@ module BulkImport
           attributes
         end
 
+      return if translations.empty?
+
       payload = { "locale" => record.locale, "translations" => translations }
       if post
         payload.merge!(
@@ -371,19 +386,23 @@ module BulkImport
       dry_run ? scope.includes(:localizations) : scope
     end
 
-    def each_matching(store, model, step, dry_run:, excerpts:)
-      kind = model.model_name.singular
-      if dry_run
-        @counts[:"unmatched_#{kind}_translations"] = @counts.fetch(:"exported_#{kind}_translations")
-      end
-      each_mapped(import_scope(model, dry_run:), step:) do |record, original_id|
-        # Importing cached first posts refreshes the excerpt before topic matching.
-        record.excerpt = excerpts[record.id] if dry_run && model == Topic &&
-          excerpts.key?(record.id)
-        hash = source_hash(record)
-        payload = store.get(kind, original_id, hash)
-        apply_match(record, hash, payload, dry_run:) { yield record, payload }
-      end
+    def each_matching(model, destination, entries, dry_run:, progress:, excerpts: {})
+      remaining = entries.size
+      mappings = destination.for_original_ids(entries.keys.map(&:first))
+      import_scope(model, dry_run:)
+        .where(id: mappings.keys)
+        .each do |record|
+          # Importing cached first posts refreshes the excerpt before topic matching.
+          record.excerpt = excerpts[record.id] if dry_run && model == Topic &&
+            excerpts.key?(record.id)
+          hash = source_hash(record)
+          payload = entries[[mappings.fetch(record.id), hash]]
+          apply_match(record, hash, payload, dry_run:) { yield record, payload }
+          remaining -= 1
+          progress&.update(increment_by: 1)
+        end
+      # Missing, deleted and ambiguous destinations still advance the file count.
+      progress&.update(increment_by: remaining) if remaining.positive?
     end
 
     def apply_match(record, hash, payload, dry_run:)
@@ -399,10 +418,6 @@ module BulkImport
         return yield
       end
 
-      if record.is_a?(Topic) && payload.fetch("translations").empty? && payload["locale"].blank?
-        return
-      end
-
       record.with_lock do
         unless source_hash(record) == hash && compatible_locale?(record, payload)
           @counts[:"#{kind}_misses"] += 1
@@ -412,41 +427,6 @@ module BulkImport
         restore_locale(record, payload, dry_run: false)
         yield
       end
-    end
-
-    def field_model_for(model)
-      model == Post ? PostCustomField : TopicCustomField
-    end
-
-    # Check uniqueness in both directions once across all mappings, before batching.
-    def mapped_fields(model, *columns)
-      name = model.model_name.singular
-      foreign_key = "#{name}_id"
-      fields = field_model_for(model).where(name: "import_id")
-      valid_values = fields.group(:value).having("COUNT(*) = 1").select(:value)
-      valid_ids = fields.group(foreign_key).having("COUNT(*) = 1").select(foreign_key)
-      mappings =
-        fields
-          .where(:value => valid_values, foreign_key => valid_ids)
-          .where("btrim(value) <> ''")
-          .pluck(*columns)
-      @counts[:"ambiguous_#{name}_mappings"] += fields.count - mappings.size
-      mappings
-    end
-
-    def each_mapped(scope, step:, &block)
-      field_ids = mapped_fields(scope.model, :id)
-      progress = step&.begin_progress(max_progress: field_ids.size)
-      field_ids.each_slice(BATCH_SIZE) do |ids|
-        each_in_batch(scope, ids, &block)
-        progress&.update(increment_by: ids.size)
-      end
-    end
-
-    def each_in_batch(scope, ids)
-      name = scope.model.model_name.singular
-      mappings = field_model_for(scope.model).where(id: ids).pluck("#{name}_id", :value).to_h
-      scope.where(id: mappings.keys).each { |record| yield record, mappings.fetch(record.id) }
     end
 
     def url_bases

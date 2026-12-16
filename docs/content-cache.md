@@ -1,9 +1,14 @@
-# Transfer translations and cooked posts between imports
+# Transfer translations between imports
 
 Use this when two Discourse sites contain imports of the same source. The
 destination must already have the posts and topics with their original
 `import_id` custom fields. The script does not create missing posts, users,
 topics or uploads.
+
+Only posts and topics with translations are transferred. Source locales and
+eligible cooked HTML travel with those records. A post and its topic qualify
+independently. The script can read a topic's first post to verify its content
+even when the post itself has no translation.
 
 ## Recover translations after restoring a new backup
 
@@ -33,11 +38,11 @@ bin/rails runner "$cache" restore --from-backup --dry-run
 ```
 
 Check `would_restore_post_translations` and `would_restore_topic_translations`.
-The `would_restore_locales` count includes blank source languages that can be
-filled even when there are no translations. The `exported_*` counts show
-eligible source translations before matching them
-to the restored site. The preview leaves the site and its settings untouched.
-To apply the changes, omit `--dry-run`.
+The `would_restore_locales` count shows how many translated records have a
+missing source language that can be filled. The `exported_*` counts show
+eligible source translations before matching them to the restored site.
+The preview leaves the site and its settings untouched. To apply the changes,
+omit `--dry-run`.
 
 ```sh
 bin/rails runner "$cache" restore --from-backup
@@ -88,19 +93,18 @@ use this export command instead. Import the file with the same commands below.
 bin/rails runner "$cache" export --from-backup /shared/content.db
 ```
 
-Backup exports first collect the IDs of records with translations or a source
-locale. A post with several translations counts once. The exporter then shows
-progress through those posts and topics separately, including skipped records.
-It checks each candidate's import ID against the entire backup, so a duplicate
-on an untranslated record still disqualifies a match. The ambiguous mapping
-counts cover the candidate records only.
+Both exports start with IDs from the translation tables. Progress counts each
+post or topic once, even if it has several translations. The exporter checks
+each candidate's import ID against all mappings, so a duplicate on an
+untranslated record still disqualifies a match. Records with no eligible
+translations are skipped.
 
-Regular exports track all import mappings. After both posts and topics, the
-exporter builds the lookup index and publishes the completed file. Progress
-goes to standard error. Redirected output uses plain lines, so you can save
-the final counts from standard output separately.
+After processing posts and topics, the exporter builds the lookup index and
+publishes the completed file. Progress goes to standard error. Redirected
+output uses plain lines, so you can save the final counts from standard
+output separately.
 
-If a backup export spends 15 seconds on the same batch or query, it prints
+If an export spends 15 seconds on the same batch or query, it prints
 the current phase, elapsed time and PostgreSQL backend PID. To check for a
 lock wait, use that PID in a second database session.
 
@@ -129,6 +133,11 @@ bin/rails runner "$cache" stats /shared/content.db
 
 To see both the file totals and what can be applied, run a dry run on the
 destination. This works with regular exports and `--from-backup` files.
+
+Preview and import look up only the translated records in the file. Progress
+counts those records, including skipped matches. Older files can also contain
+entries with only a locale or cooked HTML. Both commands ignore those entries
+without requiring a new export.
 
 ```sh
 bin/rails runner "$cache" import --dry-run /shared/content.db
