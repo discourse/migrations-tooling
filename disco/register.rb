@@ -11,6 +11,14 @@ MigrationsTooling.loaded_through(__FILE__)
 # commands stays cheap.
 Object.autoload(:Migrations, File.expand_path("migrations.rb", __dir__))
 
+MigrationsTooling.autoload(:CacheCommand, File.expand_path("cache_command.rb", __dir__))
+
+DiscourseDisco::CLI::Registry.register(
+  name: "cache",
+  command_class: "MigrationsTooling::CacheCommand",
+  description: "Transfer translations between imports of the same source",
+)
+
 DiscourseDisco::CLI::Registry.register(
   name: "check",
   command_class: "Migrations::Tooling::CLI::CheckCommand",
