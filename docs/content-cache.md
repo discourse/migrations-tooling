@@ -88,12 +88,17 @@ use this export command instead. Import the file with the same commands below.
 bin/rails runner "$cache" export --from-backup /shared/content.db
 ```
 
-The terminal shows progress for posts and topics separately. Percentages
-track import mappings scanned, including skipped records. The initial import
-ID check can take time before the first percentage appears. After both
-phases, the exporter builds the lookup index and publishes the completed file.
-Progress goes to standard error. Redirected output uses plain lines, so you
-can save the final counts from standard output separately.
+Backup exports first collect the IDs of records with translations or a source
+locale. A post with several translations counts once. The exporter then shows
+progress through those posts and topics separately, including skipped records.
+It checks each candidate's import ID against the entire backup, so a duplicate
+on an untranslated record still disqualifies a match. The ambiguous mapping
+counts cover the candidate records only.
+
+Regular exports track all import mappings. After both posts and topics, the
+exporter builds the lookup index and publishes the completed file. Progress
+goes to standard error. Redirected output uses plain lines, so you can save
+the final counts from standard output separately.
 
 If a backup export spends 15 seconds on the same batch or query, it prints
 the current phase, elapsed time and PostgreSQL backend PID. To check for a

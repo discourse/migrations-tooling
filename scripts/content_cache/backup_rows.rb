@@ -2,31 +2,52 @@
 
 module BulkImport
   class ContentCache
-    # Called only inside the read-only backup schema. Direct restores supply
-    # already validated mappings in batches. File exports stream the whole query.
+    # Called only inside the read-only backup schema.
     class BackupRows
+      ID_BATCH_SIZE = 10_000
+
+      attr_reader :ambiguous_mappings
+
       def initialize(model)
+        @ambiguous_mappings = 0
         @kind = model.model_name.singular
+        @key = "#{@kind}_id"
         @fields = (model == Post ? PostCustomField : TopicCustomField).where(name: "import_id")
         @connection = ActiveRecord::Base.connection
       end
 
       def for_ids(ids)
-        mappings = @fields.where(id: ids).select("#{@kind}_id AS record_id, value AS original_id")
-        @connection.select_all(query(mappings.to_sql))
+        rows_for(@fields.where(id: ids).pluck(@key, :value).to_h)
       end
 
-      def stream(step, &block)
-        return enum_for(:stream, step) unless block
-
-        # A PostgreSQL sort or lock wait can take minutes before the first
-        # row arrives. The reporter must stay responsive during that query.
+      def each_batch(store, step)
         if step
           pid = @connection.raw_connection.backend_pid
           updates = Queue.new
           timer = Thread.new { report_wait(step, pid, updates) }
         end
-        fetch_batches(step, updates, &block)
+
+        store.with_candidates do |candidates|
+          find_candidates(candidates, step, updates)
+          total = candidates.size
+          step&.notice(
+            "Checking import IDs for #{total} #{@kind.pluralize(total)} with a locale or translation",
+          )
+          progress = step&.begin_progress(max_progress: total)
+          position = 0
+          candidates.each_batch do |ids|
+            updates&.push(
+              "checking import IDs for #{@kind}s #{position + 1}–#{position + ids.size}",
+            )
+            mappings = checked_mappings(ids)
+            if mappings.any?
+              updates&.push("reading #{@kind}s #{position + 1}–#{position + ids.size}")
+              yield rows_for(mappings)
+            end
+            position += ids.size
+            progress&.update(increment_by: ids.size)
+          end
+        end
       ensure
         updates&.push(:finished)
         timer&.join
@@ -35,7 +56,7 @@ module BulkImport
       private
 
       def report_wait(step, pid, updates)
-        phase = "counting import IDs"
+        phase = "looking for translations"
         started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         loop do
           update = updates.pop(timeout: 15)
@@ -51,46 +72,75 @@ module BulkImport
         end
       end
 
-      def fetch_batches(step, updates)
-        total = @fields.count if step
-        updates&.push("checking import IDs and reading the first batch")
-        @connection.execute(<<~SQL)
-          DECLARE content_cache_rows NO SCROLL CURSOR FOR
-          #{query(checked_mappings)}
-        SQL
-        position = 0
-        progress = nil
-        loop do
-          rows = @connection.select_all("FETCH #{BATCH_SIZE} FROM content_cache_rows")
-          progress ||= step&.begin_progress(max_progress: total)
-          break if rows.empty?
+      # A site can have millions of import IDs but only a few translations.
+      # Scan the two narrow ID projections independently, without a join or sort.
+      def find_candidates(candidates, step, updates)
+        last_report = nil
+        {
+          "translations" => "SELECT #{@kind}_id FROM #{@kind}_localizations",
+          "source locales" =>
+            "SELECT id FROM #{@kind}s WHERE locale IS NOT NULL AND locale <> '' AND deleted_at IS NULL",
+        }.each do |label, sql|
+          phase = "looking for #{label}"
+          step&.notice("Looking for #{label}")
+          updates&.push(phase)
+          @connection.execute("DECLARE content_cache_ids NO SCROLL CURSOR FOR #{sql}")
+          loop do
+            ids = @connection.select_values("FETCH #{ID_BATCH_SIZE} FROM content_cache_ids")
+            break if ids.empty?
 
-          updates&.push("processing the batch after mapping #{position}")
-          rows.each { |row| yield row }
-          current = rows.last.fetch("scanned")
-          progress&.update(increment_by: current - position)
-          position = current
-          updates&.push("reading the batch after mapping #{position}")
+            candidates.add(ids)
+            updates&.push(phase)
+            now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            if !last_report || now - last_report >= 5
+              step&.notice("Found #{candidates.size} #{@kind.pluralize(candidates.size)} so far")
+              last_report = now
+            end
+          end
+          @connection.execute("CLOSE content_cache_ids")
         end
-        @connection.execute("CLOSE content_cache_rows")
-        progress&.update(increment_by: total - position) if progress && total > position
       end
 
-      # Check both directions before filtering out untranslated or deleted
-      # records. Count through the current ID so skipped mappings advance progress.
-      def checked_mappings
-        <<~SQL
-          SELECT #{@kind}_id AS record_id,
-                 COUNT(*) OVER (ORDER BY #{@kind}_id) AS scanned,
-                 CASE WHEN COUNT(*) OVER (PARTITION BY #{@kind}_id) = 1
-                       AND COUNT(*) OVER (PARTITION BY value) = 1
-                       AND btrim(value) <> '' THEN value END AS original_id
-          FROM #{@fields.table_name}
-          WHERE name = 'import_id'
-        SQL
+      # Check both directions. An untranslated record, even one outside this
+      # batch, can still make a candidate's original ID ambiguous.
+      def checked_mappings(ids)
+        rows = @connection.select_rows(@fields.where(@key => ids).select(@key, :value).to_sql)
+        mappings = {}
+        rows
+          .group_by(&:first)
+          .each do |id, group|
+            next unless group.one?
+            value = group.first.last
+            mappings[id] = value if value.present?
+          end
+        unique = unique_values(mappings.values)
+        mappings.select! { |_, value| unique.include?(value) }
+        @ambiguous_mappings += rows.size - mappings.size
+        mappings
       end
 
-      def query(mappings)
+      def unique_values(values)
+        return Set.new if values.empty?
+
+        # Match Discourse's expression index for posts and partial index for
+        # topics. Always compare full values, including IDs over 200 characters.
+        if @kind == "post"
+          scope = @fields.where("left(value, 200) IN (?)", values.map { |value| value[0, 200] })
+          scope = scope.where(value: values) if values.any? { |value| value.length >= 200 }
+        else
+          scope = @fields.where(value: values)
+          if values.all? { |value| value.length < 400 }
+            scope = scope.where("char_length(value) < 400")
+          end
+        end
+        @connection.select_values(
+          scope.group(:value).having("COUNT(*) = 1").select(:value).to_sql,
+        ).to_set
+      end
+
+      def rows_for(mappings)
+        return {} if mappings.empty?
+
         if @kind == "post"
           columns = "src.raw AS source_raw, src.version, loc.raw, loc.post_version"
         else
@@ -102,17 +152,17 @@ module BulkImport
           SQL
         end
 
-        <<~SQL
-          SELECT m.*, src.locale AS source_locale, #{columns},
+        ids = mappings.keys.map { |id| Integer(id) }
+        rows = @connection.select_all(<<~SQL)
+          SELECT src.id AS record_id, src.locale AS source_locale, #{columns},
                  loc.locale, loc.localizer_user_id, loc.created_at, loc.updated_at
-            FROM (#{mappings}) m
-            LEFT JOIN #{@kind}s src ON src.id = m.record_id AND src.deleted_at IS NULL
-                 AND m.original_id IS NOT NULL
+            FROM #{@kind}s src
             LEFT JOIN #{@kind}_localizations loc ON loc.#{@kind}_id = src.id
             #{first_post}
-           WHERE m.original_id IS NULL OR src.locale <> '' OR loc.id IS NOT NULL
-           ORDER BY m.record_id
+           WHERE src.id IN (#{ids.join(",")}) AND src.deleted_at IS NULL
+             AND (src.locale <> '' OR loc.id IS NOT NULL)
         SQL
+        rows.group_by { |row| mappings.fetch(row.fetch("record_id")) }
       end
     end
   end

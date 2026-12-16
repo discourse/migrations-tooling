@@ -79,6 +79,38 @@ module BulkImport
         @pending = []
       end
 
+      # Keep only integer IDs in a temporary B-tree, never in the published file.
+      # A translated record can occur once per language and again for its locale.
+      class Candidates
+        INSERT = "INSERT OR IGNORE INTO candidates SELECT value FROM json_each(?)"
+
+        attr_reader :size
+
+        def initialize(db, insert)
+          @db = db
+          @insert = insert
+          @size = 0
+        end
+
+        def add(ids)
+          # Bind the whole cursor batch without hitting SQLite's variable limit.
+          @insert.execute(JSON.generate(ids))
+          @size += @db.changes
+        end
+
+        def each_batch
+          @db.query("SELECT id FROM candidates ORDER BY id") do |rows|
+            rows.each_slice(BATCH_SIZE) { |batch| yield batch.map!(&:first) }
+          end
+        end
+      end
+
+      def with_candidates
+        @db.execute("CREATE TEMP TABLE candidates (id INTEGER PRIMARY KEY)")
+        @db.prepare(Candidates::INSERT) { |insert| yield Candidates.new(@db, insert) }
+        @db.execute("DROP TABLE temp.candidates")
+      end
+
       def translation_counts
         counts = @db.execute(<<~SQL).to_h
           SELECT kind, SUM(json_array_length(payload, '$.translations'))

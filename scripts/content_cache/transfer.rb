@@ -272,7 +272,6 @@ module BulkImport
       Store.write(path, metadata) do |store|
         each_model("Exporting") do |model, step|
           kind = model.model_name.singular
-          step&.notice("Checking import IDs")
           write =
             lambda do |original_id, hash, payload|
               store.put(kind, original_id, hash, payload)
@@ -280,8 +279,11 @@ module BulkImport
             end
 
           if from_backup
-            each_backup_entry(model, BackupRows.new(model).stream(step), &write)
+            backup = BackupRows.new(model)
+            backup.each_batch(store, step) { |rows| each_backup_entry(model, rows, &write) }
+            @counts[:"ambiguous_#{kind}_mappings"] = backup.ambiguous_mappings
           else
+            step&.notice("Checking import IDs")
             scope =
               (
                 if model == Post
@@ -299,40 +301,31 @@ module BulkImport
       end
     end
 
-    # Group across cursor fetches, since a record's locales can span two batches.
     def each_backup_entry(model, rows)
       post = model == Post
-      ambiguous = :"ambiguous_#{model.model_name.singular}_mappings"
-      @counts[ambiguous] = 0 unless @counts.key?(ambiguous)
-      rows
-        .chunk { |row| row.fetch("record_id") }
-        .each do |_id, group|
-          source = group.first
-          unless source["original_id"]
-            @counts[ambiguous] += group.size
-            next
+      rows.each do |original_id, group|
+        source = group.first
+
+        translations =
+          group.filter_map do |row|
+            next if row["locale"].nil?
+            if post && row["post_version"] != source["version"]
+              @counts[:stale_translations] += 1
+              next
+            end
+            translation_attributes(row, post:)
           end
+        locale = source["source_locale"]
+        next if translations.empty? && locale.blank?
 
-          translations =
-            group.filter_map do |row|
-              next if row["locale"].nil?
-              if post && row["post_version"] != source["version"]
-                @counts[:stale_translations] += 1
-                next
-              end
-              translation_attributes(row, post:)
-            end
-          locale = source["source_locale"]
-          next if translations.empty? && locale.blank?
-
-          hash =
-            if post
-              digest(source["source_raw"])
-            else
-              digest(source["source_title"], source["source_excerpt"], source["source_raw"])
-            end
-          yield source["original_id"], hash, { "locale" => locale, "translations" => translations }
-        end
+        hash =
+          if post
+            digest(source["source_raw"])
+          else
+            digest(source["source_title"], source["source_excerpt"], source["source_raw"])
+          end
+        yield original_id, hash, { "locale" => locale, "translations" => translations }
+      end
     end
 
     def export_payload(record)

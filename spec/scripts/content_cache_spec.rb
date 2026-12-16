@@ -310,7 +310,7 @@ RSpec.describe BulkImport::ContentCache do
                  CASE WHEN i = 1003 THEN 'post-1' ELSE 'extra-' || i END
             FROM generate_series(1, 1003) i
         SQL
-        # The two locales for this post are rows 1,000 and 1,001 of the cursor.
+        # A record can appear twice among translations and again among source locales.
         DB.exec(<<~SQL)
           INSERT INTO backup.post_localizations
             (id, post_id, post_version, locale, raw, localizer_user_id, created_at, updated_at)
@@ -328,6 +328,7 @@ RSpec.describe BulkImport::ContentCache do
         )
         expect(output.string).to include(
           "Exporting posts",
+          "Checking import IDs for 1004 posts",
           "Exporting topics",
           "100%",
           "Indexing export",
@@ -338,13 +339,68 @@ RSpec.describe BulkImport::ContentCache do
           payload =
             db.get_first_value("SELECT payload FROM entries WHERE original_id = 'extra-1002'")
           expect(JSON.parse(payload)).to eq("locale" => "en", "translations" => [])
-          split = db.get_first_value("SELECT payload FROM entries WHERE original_id = 'extra-999'")
-          expect(JSON.parse(split).fetch("translations").pluck("locale")).to contain_exactly(
+          multilingual =
+            db.get_first_value("SELECT payload FROM entries WHERE original_id = 'extra-999'")
+          expect(JSON.parse(multilingual).fetch("translations").pluck("locale")).to contain_exactly(
             "fr",
             "de",
           )
         end
         expect(cache.stats(@cache_path)).to include(exported_topic_translations: 1)
+      end
+
+      it "checks only candidates but rejects an import ID shared with an untranslated post" do
+        snapshot_previous_site
+        DB.exec(<<~SQL)
+          INSERT INTO backup.posts (id, raw, version)
+          SELECT 1000000 + i, 'Post ' || i, 1 FROM generate_series(1, 2000) i
+        SQL
+        DB.exec(<<~SQL)
+          INSERT INTO backup.post_custom_fields (id, post_id, name, value)
+          SELECT 1000000 + i, 1000000 + i, 'import_id',
+                 CASE WHEN i = 2000 THEN 'post-1' ELSE 'extra-' || i END
+            FROM generate_series(1, 2000) i
+        SQL
+        output = StringIO.new
+        cache = described_class.new(progress: output)
+
+        expect(cache.export(@cache_path, from_backup: true)).to include(
+          ambiguous_post_mappings: 1,
+          exported_post_translations: 0,
+          exported_topic_translations: 1,
+        )
+        expect(output.string).to include(
+          "Checking import IDs for 1 post with a locale or translation",
+        )
+      end
+
+      it "compares complete IDs even beyond the custom field index limits" do
+        prefix = "a" * 200
+        PostCustomField.find_by!(post:, name: "import_id").update!(value: "#{prefix}1")
+        PostCustomField.create!(post: Fabricate(:post), name: "import_id", value: "#{prefix}2")
+        TopicCustomField.find_by!(topic: post.topic, name: "import_id").update!(value: prefix * 2)
+        snapshot_previous_site
+
+        expect(described_class.new.export(@cache_path, from_backup: true)).to include(
+          exported_post_translations: 1,
+          exported_topic_translations: 1,
+        )
+      end
+
+      it "exports an empty cache when there are no locales or translations" do
+        clear_translations
+        post.update_column(:locale, nil)
+        post.topic.update_column(:locale, nil)
+        snapshot_previous_site
+        cache = described_class.new(progress: StringIO.new)
+
+        expect(cache.export(@cache_path, from_backup: true)).to include(
+          exported_post_translations: 0,
+          exported_topic_translations: 0,
+        )
+        SQLite3::Database.open(@cache_path, readonly: true) do |db|
+          expect(db.get_first_value("SELECT COUNT(*) FROM entries")).to eq(0)
+        end
       end
 
       it "exports all current translations but skips stale versions and records without a locale or translation" do
