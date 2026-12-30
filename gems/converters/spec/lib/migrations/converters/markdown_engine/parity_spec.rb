@@ -60,17 +60,19 @@ RSpec.describe Migrations::Converters::MarkdownEngine::Context, :rails do
   end
 
   def pretty_text_scan(posts)
-    # `__PrettyText.cook` builds its engine locally, so a hook captures the
-    # completed options of a real cook and rebuilds the identical engine as
+    # `__PrettyText.cook` keeps its engine to itself, so a hook captures the
+    # options of a real cook and rebuilds the identical engine as
     # `__pt` for the scan function — the exact configuration the site cooks
     # with, not a re-assembly that could drift.
     PrettyText.v8.eval(<<~JS)
       __parityOriginalCook = __PrettyText.cook;
       __PrettyText.cook = function (text, optInput) {
         const result = __parityOriginalCook.call(this, text, optInput);
-        __pt = require("discourse-markdown-it").default
-          .withCustomFeatures(require("discourse/static/markdown-it/features").default())
-          .withOptions(optInput);
+        __pt = __PrettyText.buildEngine
+          ? __PrettyText.buildEngine(optInput)
+          : require("discourse-markdown-it").default
+              .withCustomFeatures(require("discourse/static/markdown-it/features").default())
+              .withOptions(optInput);
         // The same rule `Context` disables, so both sides see the reference
         // definition tokens the scan counts destinations from.
         __pt.options.engine.core.ruler.disable("strip_references");
