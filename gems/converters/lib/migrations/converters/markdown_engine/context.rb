@@ -222,10 +222,9 @@ module Migrations
 
         # Mirrors the option construction in `PrettyText.markdown`, with
         # scan-mode values: no watched words (target-site config, unknown at
-        # conversion time), no censoring, empty paths. `__PrettyText.cook`
-        # installs its callback surface and the unicode replacer into the
-        # options it is given, so priming it with an empty string reuses that
-        # assembly.
+        # conversion time), no censoring, empty paths. Discourse versions without
+        # `__PrettyText.buildEngine` add their callbacks and the unicode replacer
+        # to the options given to `cook`, so cooking an empty string fills them in.
         def options_source(config)
           <<~JS
             __optInput = {
@@ -243,10 +242,14 @@ module Migrations
               hashtagTypesInPriorityOrder: ["category", "tag"],
               hashtagIcons: { category: "folder", tag: "tag" }
             };
-            __PrettyText.cook("", __optInput);
-            __pt = require("discourse-markdown-it").default
-              .withCustomFeatures(require("discourse/static/markdown-it/features").default())
-              .withOptions(__optInput);
+            if (__PrettyText.buildEngine) {
+              __pt = __PrettyText.buildEngine(__optInput);
+            } else {
+              __PrettyText.cook("", __optInput);
+              __pt = require("discourse-markdown-it").default
+                .withCustomFeatures(require("discourse/static/markdown-it/features").default())
+                .withOptions(__optInput);
+            }
             // A reference definition's destination is a construct occurrence the
             // scan has to count, and this rule drops the only token that says
             // where that occurrence is.
